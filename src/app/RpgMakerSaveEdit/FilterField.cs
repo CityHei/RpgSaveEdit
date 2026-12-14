@@ -35,7 +35,8 @@ internal sealed class FilterField
 			ToolTip = toolTip
 		};
 		_placeholder = Theme.Text(placeholder, 13.0, Theme.Muted);
-		_placeholder.Margin = new Thickness(11.0, 0.0, 0.0, 0.0);
+		// border (1) + field padding (9): the same x the caret and typed text now start at.
+		_placeholder.Margin = new Thickness(10.0, 0.0, 0.0, 0.0);
 		_placeholder.VerticalAlignment = VerticalAlignment.Center;
 		_placeholder.IsHitTestVisible = false;
 

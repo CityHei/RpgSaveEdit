@@ -88,6 +88,8 @@ internal sealed class SwitchPage : PageView
 
 	private readonly List<List<UndoEntry>> _undo = new List<List<UndoEntry>>();
 
+	private readonly List<List<UndoEntry>> _redo = new List<List<UndoEntry>>();
+
 	private ListCollectionView _view;
 
 	private Button _bulkOn;
@@ -128,6 +130,10 @@ internal sealed class SwitchPage : PageView
 	}
 
 	public override bool CanUndo => _undo.Count > 0;
+
+	public override bool CanRedo => _redo.Count > 0;
+
+	public override int UndoDepth => _undo.Count;
 
 	public override void Build(SavedGame game)
 	{
@@ -179,6 +185,12 @@ internal sealed class SwitchPage : PageView
 			}
 		}
 		_onCount = on;
+		if (_metaText != null)
+		{
+			// The slot existed but nothing ever wrote to it; it now carries the live count next to
+			// the bulk buttons instead of only down in the status strip.
+			_metaText.Text = PageMeta;
+		}
 	}
 
 	private UIElement EmptyBlock()
@@ -398,6 +410,7 @@ internal sealed class SwitchPage : PageView
 		{
 			_undo.RemoveAt(0);
 		}
+		_redo.Clear();
 	}
 
 	public override void Undo()
@@ -432,6 +445,51 @@ internal sealed class SwitchPage : PageView
 		CountOn();
 		RaiseEdited();
 		Report("已撤销 " + restored.ToString("N0") + " 个开关", true);
+	}
+
+	public override void Redo()
+	{
+		if (_redo.Count == 0)
+		{
+			return;
+		}
+		List<UndoEntry> group = _redo[_redo.Count - 1];
+		_redo.RemoveAt(_redo.Count - 1);
+		List<UndoEntry> back = new List<UndoEntry>();
+		int applied = 0;
+		_undoing = true;
+		try
+		{
+			foreach (UndoEntry entry in group)
+			{
+				try
+				{
+					bool was = entry.Row.Value;
+					entry.Row.Value = entry.Previous;
+					back.Add(new UndoEntry(entry.Row, was));
+					applied++;
+				}
+				catch
+				{
+					// A switch whose save entry vanished cannot move; the rest of the group still applies.
+				}
+			}
+		}
+		finally
+		{
+			_undoing = false;
+		}
+		if (back.Count > 0)
+		{
+			_undo.Add(back);
+			while (_undo.Count > MaxUndoDepth)
+			{
+				_undo.RemoveAt(0);
+			}
+		}
+		CountOn();
+		RaiseEdited();
+		Report("已重做 " + applied.ToString("N0") + " 个开关", true);
 	}
 
 	private void SetAll(bool value)

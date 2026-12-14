@@ -19,7 +19,9 @@ internal static class Theme
 	// --- palette -----------------------------------------------------------
 	public static readonly Color InkColor = Color.FromRgb(0x2B, 0x26, 0x22);
 	public static readonly Color Ink2Color = Color.FromRgb(0x6B, 0x64, 0x5C);
-	public static readonly Color MutedColor = Color.FromRgb(0x94, 0x8C, 0x82);
+	// 948C82 measured 3.04:1 on paper and 2.88:1 on the selected row: every 11px line using it
+	// (ids, hints, group counts, placeholder) failed AA. 6F675D keeps the warm family at 5.1:1 / 4.8:1.
+	public static readonly Color MutedColor = Color.FromRgb(0x6F, 0x67, 0x5D);
 	public static readonly Color PaperColor = Color.FromRgb(0xF7, 0xF5, 0xF0);
 	public static readonly Color SidebarColor = Color.FromRgb(0xF1, 0xEE, 0xE6);
 	public static readonly Color SurfaceColor = Color.FromRgb(0xFF, 0xFF, 0xFF);
@@ -33,6 +35,10 @@ internal static class Theme
 	public static readonly Color CreamColor = Color.FromRgb(0xF6, 0xE9, 0xD3);
 	public static readonly Color DangerColor = Color.FromRgb(0xA9, 0x51, 0x3A);
 	public static readonly Color RowHoverColor = Color.FromRgb(0xF3, 0xF0, 0xE8);
+
+	/// <summary>Selected row fill. AccentSoft (E9F1EC) was only a few luminance points away from both
+	/// the hover tint and the paper, so after 全选 the whole grid looked like one smeared hover.</summary>
+	public static readonly Color SelectionColor = Color.FromRgb(0xDC, 0xE9, 0xE1);
 
 	public static readonly Brush Ink = Frozen(InkColor);
 	public static readonly Brush Ink2 = Frozen(Ink2Color);
@@ -49,6 +55,7 @@ internal static class Theme
 	public static readonly Brush Cream = Frozen(CreamColor);
 	public static readonly Brush Danger = Frozen(DangerColor);
 	public static readonly Brush RowHover = Frozen(RowHoverColor);
+	public static readonly Brush Selection = Frozen(SelectionColor);
 	public static readonly Brush White = Frozen(Colors.White);
 	public static readonly Brush Transparent = Frozen(Colors.Transparent);
 
@@ -86,7 +93,8 @@ internal static class Theme
 	{
 		get
 		{
-			return _softButton ?? (_softButton = BuildButtonStyle("SoftButton", AccentSoft, Accent, AccentLine, AccentLine, Transparent, Muted));
+			// Accent on AccentSoft measured 4.39:1 at 12.5px; AccentHover clears it at 5.5:1.
+			return _softButton ?? (_softButton = BuildButtonStyle("SoftButton", AccentSoft, AccentHover, AccentLine, AccentLine, Transparent, Muted));
 		}
 	}
 	private static Style _iconButton;
@@ -349,7 +357,12 @@ internal static class Theme
 <ControlTemplate TargetType='{{x:Type TextBox}}'>
   <Border x:Name='Bd' Background='{{TemplateBinding Background}}' BorderBrush='{{TemplateBinding BorderBrush}}'
           BorderThickness='{{TemplateBinding BorderThickness}}' CornerRadius='6' SnapsToDevicePixels='True'>
-    <ScrollViewer x:Name='PART_ContentHost' Margin='{{TemplateBinding Padding}}' VerticalAlignment='{{TemplateBinding VerticalContentAlignment}}' HorizontalScrollBarVisibility='Hidden' VerticalScrollBarVisibility='Hidden' Focusable='False' />
+    <!-- No Margin here: a TextBox already insets PART_ContentHost by its own Padding, so adding
+         the padding again doubles it. That pushed the caret ~10px right of the placeholder (the
+         caret looked like it sat between the first and second character of an empty box) and cut
+         the bottom half off CJK glyphs, because 13px YaHei needs ~17.5px of line box and the
+         doubled vertical padding left the viewport about 14px tall. -->
+    <ScrollViewer x:Name='PART_ContentHost' VerticalAlignment='{{TemplateBinding VerticalContentAlignment}}' HorizontalScrollBarVisibility='Hidden' VerticalScrollBarVisibility='Hidden' Focusable='False' />
   </Border>
   <ControlTemplate.Triggers>
     <Trigger Property='IsMouseOver' Value='True'>

@@ -31,9 +31,19 @@ public class MainWindow : Window
 		public NavTab Tab;
 	}
 
-	private const string AppVersion = "0.9.2";
+	private const string AppVersion = "0.9.3";
 
 	private const double InspectorWidth = 248.0;
+
+	private const double WantedWidth = 1180.0;
+
+	private const double WantedHeight = 780.0;
+
+	private const double SmallestWidth = 860.0;
+
+	private const double SmallestHeight = 560.0;
+
+	private const double EdgeMargin = 32.0;
 
 	private static readonly TimeSpan DrawerSlide = TimeSpan.FromMilliseconds(160.0);
 
@@ -95,10 +105,13 @@ public class MainWindow : Window
 	{
 		_path = path;
 		Title = "存档编辑器";
-		Width = 1180.0;
-		Height = 780.0;
-		MinWidth = 960.0;
-		MinHeight = 620.0;
+		// A 1180x780 window does not fit a 1366x768 laptop once the taskbar is counted, and the
+		// status strip at the bottom is the first thing to disappear off screen.
+		Rect work = SystemParameters.WorkArea;
+		Width = Math.Min(WantedWidth, Math.Max(SmallestWidth, work.Width - EdgeMargin));
+		Height = Math.Min(WantedHeight, Math.Max(SmallestHeight, work.Height - EdgeMargin));
+		MinWidth = Math.Min(960.0, Width);
+		MinHeight = Math.Min(620.0, Height);
 		WindowStartupLocation = WindowStartupLocation.CenterScreen;
 		Background = Theme.Paper;
 		FontFamily = Theme.UiFont;
@@ -270,8 +283,12 @@ public class MainWindow : Window
 		System.Windows.Automation.AutomationProperties.SetAutomationId(menu, "MoreMenu");
 		menu.Click += delegate
 		{
-			menu.ContextMenu.PlacementTarget = menu;
-			menu.ContextMenu.IsOpen = true;
+			ContextMenu context = menu.ContextMenu;
+			context.PlacementTarget = menu;
+			// The stock placement is MousePoint, which is right for a real right-click but wrong here:
+			// opening from the keyboard (or from a test) dropped the menu wherever the pointer last sat.
+			context.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+			context.IsOpen = true;
 		};
 		ContextMenu context = new ContextMenu
 		{
@@ -411,10 +428,12 @@ public class MainWindow : Window
 			e.Handled = true;
 			return;
 		}
-		if (Keyboard.Modifiers != ModifierKeys.Control)
+		// Shift may ride along (Ctrl+Shift+Z is redo), so test for Control rather than equality.
+		if ((Keyboard.Modifiers & ModifierKeys.Control) == 0)
 		{
 			return;
 		}
+		bool shifting = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
 		// This handler runs on the tunnel, before the focused control sees the key, so the
 		// shortcuts that collide with text editing must step aside while a box has focus.
 		bool typing = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase;
@@ -427,7 +446,23 @@ public class MainWindow : Window
 		case Key.Z:
 			if (!typing)
 			{
-				UndoActive();
+				// Ctrl+Shift+Z, and Ctrl+Y, put back what Ctrl+Z took away: undo used to be one-way,
+				// so a mis-hit could only be repaired by retyping the whole batch.
+				if (shifting)
+				{
+					RedoActive();
+				}
+				else
+				{
+					UndoActive();
+				}
+				e.Handled = true;
+			}
+			break;
+		case Key.Y:
+			if (!typing)
+			{
+				RedoActive();
 				e.Handled = true;
 			}
 			break;
@@ -575,10 +610,40 @@ public class MainWindow : Window
 		PageView page = ActivePage;
 		if (page == null || !page.CanUndo)
 		{
-			ShowMessage("这一步撤销不了");
+			// Undo stacks live per page, so a flat "撤销不了" reads as "the app ate my undo".
+			ShowMessage(OtherPageHas("撤销"));
 			return;
 		}
 		page.Undo();
+	}
+
+	private void RedoActive()
+	{
+		PageView page = ActivePage;
+		if (page == null || !page.CanRedo)
+		{
+			ShowMessage(OtherPageHas("重做"));
+			return;
+		}
+		page.Redo();
+	}
+
+	/// <summary>Names the page that does still hold reversible steps, if any.</summary>
+	private string OtherPageHas(string verb)
+	{
+		foreach (NavEntry entry in _entries)
+		{
+			if (entry.Page == null || entry.Key == _currentKey)
+			{
+				continue;
+			}
+			bool has = verb == "重做" ? entry.Page.CanRedo : entry.Page.CanUndo;
+			if (has)
+			{
+				return verb + "要先切回「" + entry.Page.PageTitle + "」那一页，那里还有 " + entry.Page.UndoDepth + " 步";
+			}
+		}
+		return "这一页没有可" + verb + "的改动";
 	}
 
 	// ------------------------------------------------------------------
@@ -598,16 +663,24 @@ public class MainWindow : Window
 		stack.Children.Add(hint);
 
 		StackPanel valueRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 16.0, 0.0, 0.0) };
+		// The box used to be a nameless empty rectangle: nothing said what belonged in it, and a
+		// screen reader announced it as "edit".
+		TextBlock valueLabel = Theme.Text("写入值", 11.5, Theme.Muted);
+		valueLabel.VerticalAlignment = VerticalAlignment.Center;
+		valueLabel.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
+		valueRow.Children.Add(valueLabel);
 		_inspectorValue = new TextBox
 		{
-			Width = 88.0,
+			Width = 84.0,
 			Height = 34.0,
 			Style = Theme.Field,
 			FontFamily = Theme.MonoFont,
 			FontSize = 14.0,
 			HorizontalContentAlignment = HorizontalAlignment.Right,
-			IsEnabled = false
+			IsEnabled = false,
+			ToolTip = "要一次性写进所有选中行的数值"
 		};
+		System.Windows.Automation.AutomationProperties.SetName(_inspectorValue, "写入值");
 		_inspectorValue.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
 		{
 			if (e.Key == Key.Enter)
@@ -885,7 +958,7 @@ public class MainWindow : Window
 		{
 			bool enabled = entry.Key == "party" || entry.Key == "items" || canVariables;
 			entry.Tab.IsEnabled = enabled;
-			entry.Tab.ToolTip = enabled ? null : "这个存档读不到游戏数据库里的变量名";
+			entry.Tab.ToolTip = enabled ? null : (entry.Key == "switches" ? "这个存档读不到游戏数据库里的开关名" : "这个存档读不到游戏数据库里的变量名");
 		}
 		_statusLeft.Foreground = Theme.Muted;
 		_statusLeft.Text = Display.FormatKind(System.IO.Path.GetExtension(_path)) + " 存档 · 读取 " + elapsedMs + " ms";
@@ -1071,6 +1144,11 @@ public class MainWindow : Window
 			_game.Save();
 			watch.Stop();
 			_dirty = false;
+			// The screen now matches the file, so the "differs from the file" marks are false again.
+			foreach (NavEntry entry in _entries)
+			{
+				entry.Page?.ClearEditedMarks();
+			}
 			UpdateSaveUi();
 			// Say it once: this is the moment the user learns the safety net exists.
 			string note = !backupAlready && _game.LastBackupPath != null ? " · 已留 .bak" : string.Empty;

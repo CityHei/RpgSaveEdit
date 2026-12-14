@@ -54,6 +54,33 @@ internal abstract class PageView : Grid
 	{
 	}
 
+	/// <summary>Whether a step this page reverted can be applied again.</summary>
+	public virtual bool CanRedo
+	{
+		get
+		{
+			return false;
+		}
+	}
+
+	public virtual void Redo()
+	{
+	}
+
+	/// <summary>How many reversible steps are waiting, so the window can name the page instead of shrugging.</summary>
+	public virtual int UndoDepth
+	{
+		get
+		{
+			return 0;
+		}
+	}
+
+	/// <summary>Called once the file has been written: what is on screen matches the disk again.</summary>
+	public virtual void ClearEditedMarks()
+	{
+	}
+
 	public virtual void Activate()
 	{
 	}

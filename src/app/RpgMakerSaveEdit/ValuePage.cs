@@ -49,6 +49,11 @@ internal sealed class ValuePage : PageView, IBatchPage
 
 	private readonly List<List<UndoEntry>> _undo = new List<List<UndoEntry>>();
 
+	private readonly List<List<UndoEntry>> _redo = new List<List<UndoEntry>>();
+
+	/// <summary>Value each edited row held when the file last matched the screen.</summary>
+	private readonly Dictionary<ValueRow, int> _baseline = new Dictionary<ValueRow, int>();
+
 	private IReadOnlyList<IReadOnlyList<IGameValue<int>>> _tables;
 
 	private List<ValueRow> _rows = new List<ValueRow>();
@@ -63,7 +68,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 
 	private StackPanel _partySwitcher;
 
-	private TextBlock _emptyOverlay;
+	private StackPanel _emptyOverlay;
 
 	private List<UndoEntry> _capture;
 
@@ -284,17 +289,39 @@ internal sealed class ValuePage : PageView, IBatchPage
 		Grid.SetRow(_grid, 1);
 		host.Children.Add(_grid);
 
-		_emptyOverlay = new TextBlock
+		// An empty result used to be a dead end: the only way out was to notice the small × up in the
+		// toolbar, so the way out now sits next to the words.
+		_emptyOverlay = new StackPanel
 		{
-			Text = "没有匹配的条目",
-			FontFamily = Theme.UiFont,
-			FontSize = 13.0,
-			Foreground = Theme.Muted,
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
 			Visibility = Visibility.Collapsed,
 			Margin = new Thickness(0.0, 40.0, 0.0, 0.0)
 		};
+		_emptyOverlay.Children.Add(new TextBlock
+		{
+			Text = "没有匹配的条目",
+			FontFamily = Theme.UiFont,
+			FontSize = 13.0,
+			Foreground = Theme.Muted,
+			HorizontalAlignment = HorizontalAlignment.Center
+		});
+		Button clearFilter = new Button
+		{
+			Content = "清除筛选",
+			Style = Theme.QuietButton,
+			Height = 30.0,
+			FontSize = 12.0,
+			Margin = new Thickness(0.0, 10.0, 0.0, 0.0),
+			HorizontalAlignment = HorizontalAlignment.Center,
+			Padding = new Thickness(12.0, 4.0, 12.0, 5.0)
+		};
+		clearFilter.Click += delegate
+		{
+			_filter.Clear();
+			_filter.FocusFilter();
+		};
+		_emptyOverlay.Children.Add(clearFilter);
 		Grid.SetRow(_emptyOverlay, 1);
 		host.Children.Add(_emptyOverlay);
 		return host;
@@ -368,8 +395,18 @@ internal sealed class ValuePage : PageView, IBatchPage
 			CellTemplate = Ui.DataTemplate($@"
 <DataTemplate>
   <StackPanel VerticalAlignment='Center' Margin='0,3,12,3'>
-    <TextBlock Text='{{Binding Label}}' FontSize='13' Foreground='{Theme.Hex(Theme.InkColor)}'
-               TextTrimming='CharacterEllipsis' />
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width='Auto' />
+        <ColumnDefinition Width='*' />
+      </Grid.ColumnDefinitions>
+      <!-- the dot marks a row that differs from the file; the padding rides inside the bound
+           string so rows without a dot keep their alignment -->
+      <TextBlock Text='{{Binding EditedGlyph}}' FontSize='9' Foreground='{Theme.Hex(Theme.AccentColor)}'
+                 VerticalAlignment='Center' />
+      <TextBlock Grid.Column='1' Text='{{Binding Label}}' FontSize='13' Foreground='{Theme.Hex(Theme.InkColor)}'
+                 TextTrimming='CharacterEllipsis' />
+    </Grid>
     <TextBlock Text='{{Binding Description}}' FontSize='11' Foreground='{Theme.Hex(Theme.MutedColor)}'
                TextTrimming='CharacterEllipsis' Margin='0,2,0,0'>
       <TextBlock.Style>
@@ -412,7 +449,7 @@ internal sealed class ValuePage : PageView, IBatchPage
   <Border x:Name='Bd' Background='Transparent' BorderBrush='{Theme.Hex(Theme.LineSoftColor)}' BorderThickness='0,0,0,1' SnapsToDevicePixels='True'>
     <Grid>
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width='2' />
+        <ColumnDefinition Width='3' />
         <ColumnDefinition Width='*' />
       </Grid.ColumnDefinitions>
       <Rectangle x:Name='Mark' Grid.Column='0' Fill='Transparent' />
@@ -424,7 +461,7 @@ internal sealed class ValuePage : PageView, IBatchPage
       <Setter TargetName='Bd' Property='Background' Value='{Theme.Hex(Theme.RowHoverColor)}' />
     </Trigger>
     <Trigger Property='IsSelected' Value='True'>
-      <Setter TargetName='Bd' Property='Background' Value='{Theme.Hex(Theme.AccentSoftColor)}' />
+      <Setter TargetName='Bd' Property='Background' Value='{Theme.Hex(Theme.SelectionColor)}' />
       <Setter TargetName='Mark' Property='Fill' Value='{Theme.Hex(Theme.AccentColor)}' />
     </Trigger>
   </ControlTemplate.Triggers>
@@ -458,6 +495,15 @@ internal sealed class ValuePage : PageView, IBatchPage
 		{
 			ValueRow row = new ValueRow(value);
 			row.Writing += OnRowWriting;
+			// Any path that lands a value (cell edit, batch fill, undo, redo) raises this, so the
+			// "differs from the file" dot cannot be forgotten by one of them.
+			row.PropertyChanged += delegate(object sender, System.ComponentModel.PropertyChangedEventArgs args)
+			{
+				if (args.PropertyName == "Value")
+				{
+					RefreshMark((ValueRow)sender);
+				}
+			};
 			_rows.Add(row);
 		}
 
@@ -540,8 +586,12 @@ internal sealed class ValuePage : PageView, IBatchPage
 			FillFromCurrent();
 			e.Handled = true;
 		}
-		else if (e.Key == Key.Escape && _grid.SelectedItems.Count > 0)
+		else if (e.Key == Key.Escape && _grid.SelectedItems.Count > 0
+			&& !(Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase))
 		{
+			// While a cell is being edited, Esc belongs to that edit. Clearing the selection as well
+			// threw away a multi-row selection someone had just built, on the way to cancelling one
+			// typo.
 			_grid.UnselectAll();
 			e.Handled = true;
 		}
@@ -557,6 +607,10 @@ internal sealed class ValuePage : PageView, IBatchPage
 			return;
 		}
 		UndoEntry entry = new UndoEntry(row, previous);
+		if (!_baseline.ContainsKey(row))
+		{
+			_baseline[row] = previous;
+		}
 		if (_capture != null)
 		{
 			_capture.Add(entry);
@@ -572,6 +626,47 @@ internal sealed class ValuePage : PageView, IBatchPage
 		{
 			_undo.RemoveAt(0);
 		}
+		// A fresh edit invalidates the reverted future, same rule every editor uses.
+		_redo.Clear();
+	}
+
+	/// <summary>Writes one journaled group back, collecting the mirror image so it can be undone again.</summary>
+	private int ApplyGroup(List<UndoEntry> group, List<UndoEntry> opposite)
+	{
+		int applied = 0;
+		_undoing = true;
+		try
+		{
+			foreach (UndoEntry entry in group)
+			{
+				try
+				{
+					int was = entry.Row.Value;
+					entry.Row.Value = entry.Previous;
+					opposite.Add(new UndoEntry(entry.Row, was));
+					applied++;
+					RefreshMark(entry.Row);
+				}
+				catch
+				{
+					// A read-only entry cannot be moved; the rest of the group still applies.
+				}
+			}
+		}
+		finally
+		{
+			_undoing = false;
+		}
+		return applied;
+	}
+
+	private void RefreshMark(ValueRow row)
+	{
+		int saved;
+		if (_baseline.TryGetValue(row, out saved))
+		{
+			row.Edited = row.Value != saved;
+		}
 	}
 
 	public override void Undo()
@@ -582,29 +677,49 @@ internal sealed class ValuePage : PageView, IBatchPage
 		}
 		List<UndoEntry> group = _undo[_undo.Count - 1];
 		_undo.RemoveAt(_undo.Count - 1);
-		int restored = 0;
-		_undoing = true;
-		try
+		List<UndoEntry> back = new List<UndoEntry>();
+		int restored = ApplyGroup(group, back);
+		if (back.Count > 0)
 		{
-			foreach (UndoEntry entry in group)
-			{
-				try
-				{
-					entry.Row.Value = entry.Previous;
-					restored++;
-				}
-				catch
-				{
-					// A read-only entry cannot be restored; the rest of the group still moves back.
-				}
-			}
-		}
-		finally
-		{
-			_undoing = false;
+			_redo.Add(back);
 		}
 		RaiseEdited();
 		Report("已撤销 " + restored.ToString("N0") + " 项", true);
+	}
+
+	public override bool CanRedo => _redo.Count > 0;
+
+	public override int UndoDepth => _undo.Count;
+
+	public override void Redo()
+	{
+		if (_redo.Count == 0)
+		{
+			return;
+		}
+		List<UndoEntry> group = _redo[_redo.Count - 1];
+		_redo.RemoveAt(_redo.Count - 1);
+		List<UndoEntry> back = new List<UndoEntry>();
+		int applied = ApplyGroup(group, back);
+		if (back.Count > 0)
+		{
+			_undo.Add(back);
+			while (_undo.Count > MaxUndoDepth)
+			{
+				_undo.RemoveAt(0);
+			}
+		}
+		RaiseEdited();
+		Report("已重做 " + applied.ToString("N0") + " 项", true);
+	}
+
+	public override void ClearEditedMarks()
+	{
+		foreach (KeyValuePair<ValueRow, int> pair in _baseline)
+		{
+			pair.Key.Edited = false;
+		}
+		_baseline.Clear();
 	}
 
 	// ------------------------------------------------------------------

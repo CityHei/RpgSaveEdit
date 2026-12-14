@@ -34,7 +34,7 @@ internal sealed class ValueRow : INotifyPropertyChanged
 		Label = Display.ValueLabel(Label);
 		GroupName = Display.GroupName(source.Group?.Name);
 		IDescribedValue described = source as IDescribedValue;
-		Description = described == null ? string.Empty : (described.Description ?? string.Empty);
+		Description = described == null ? string.Empty : Display.PlainText(described.Description ?? string.Empty);
 	}
 
 	public IGameValue<int> Source { get; }
@@ -75,6 +75,30 @@ internal sealed class ValueRow : INotifyPropertyChanged
 	}
 
 	public string ValueText => Value.ToString("N0", CultureInfo.CurrentCulture);
+
+	private bool _edited;
+
+	/// <summary>True once this row's value differs from what the file holds; cleared on save.</summary>
+	public bool Edited
+	{
+		get
+		{
+			return _edited;
+		}
+		set
+		{
+			if (_edited == value)
+			{
+				return;
+			}
+			_edited = value;
+			Raise("Edited");
+			Raise("EditedGlyph");
+		}
+	}
+
+	/// <summary>Bound directly so the cell needs no value converter.</summary>
+	public string EditedGlyph => _edited ? "●  " : string.Empty;
 
 	public event PropertyChangedEventHandler PropertyChanged;
 
@@ -145,6 +169,24 @@ internal static class Display
 			return "这个文件正被别的程序占用（游戏本体、网盘同步、杀毒软件）。先关掉它们再存一次。";
 		}
 		return "出错了：" + raw;
+	}
+
+	private static readonly Regex MessageCodes = new Regex(@"\\[cifs]\[\d+\]|\\[{}$]", RegexOptions.Compiled);
+
+	private static readonly Regex HardBreak = new Regex(@"\\n|\\_", RegexOptions.Compiled);
+
+	/// <summary>
+	/// Game databases keep message codes as literal text: a description arrives as
+	/// "…\n（回复HP +200）" with a two-character backslash-n, and MV colours and icons ride along as
+	/// \c[1] / \i[2]. None of it belongs in a table cell or a tooltip.
+	/// </summary>
+	public static string PlainText(string text)
+	{
+		if (string.IsNullOrEmpty(text) || text.IndexOf('\\') < 0)
+		{
+			return text;
+		}
+		return HardBreak.Replace(MessageCodes.Replace(text, string.Empty), " ").Trim();
 	}
 
 	/// <summary>Turns the raw editor labels into words a player recognises.</summary>

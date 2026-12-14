@@ -38,6 +38,8 @@ public abstract class RbSavedGame : SavedGame
 
 	private MemoryStream OriginalBytes { get; }
 
+	private GameVariables? _variablesCache;
+
 	private List<IPatchableRbValue> Proxies { get; } = new List<IPatchableRbValue>();
 
 	protected RbSavedGame(IFile file, object[] graph, Stream originalBytes, IReadOnlyList<RbIntegerProxy> mappings)
@@ -66,16 +68,29 @@ public abstract class RbSavedGame : SavedGame
 		stream.Write(array, 0, array.Length);
 	}
 
+	/// <summary>
+	/// Cached: every call registers the switch array and each variable proxy as patch targets, and
+	/// RbWriter.Patch throws on a range it has already consumed. The switches page and the variables
+	/// page each ask once, so an uncached second call made saving a VX save impossible.
+	/// </summary>
 	public override GameVariables GetVariables()
 	{
-		object graph = ReadGameData(GetDataDirectory(GetGameDirectory()).GetFile(SystemFilePath));
-		string[] switchNames = VxMapper.GetSwitchNames(graph);
-		string[] variableNames = VxMapper.GetVariableNames(graph);
-		Tuple<RbArray, IReadOnlyList<IGameValue<bool>>> switches = VxMapper.GetSwitches(Graph, switchNames);
-		IReadOnlyList<RbIntegerProxy> variables = VxMapper.GetVariables(Graph, variableNames);
-		Proxies.Add(switches.Item1);
-		Proxies.AddRange(variables.Select((RbIntegerProxy v) => v.ProxiedValue));
-		return new GameVariables(switches.Item2, variables);
+		if (!_variablesCache.HasValue)
+		{
+			object graph = ReadGameData(GetDataDirectory(GetGameDirectory()).GetFile(SystemFilePath));
+			string[] switchNames = VxMapper.GetSwitchNames(graph);
+			string[] variableNames = VxMapper.GetVariableNames(graph);
+			Tuple<RbArray, IReadOnlyList<IGameValue<bool>>> switches = VxMapper.GetSwitches(Graph, switchNames);
+			IReadOnlyList<RbIntegerProxy> variables = VxMapper.GetVariables(Graph, variableNames);
+			// Item1 is null when the save has no Game_Switches; a null patch target would throw later.
+			if (switches.Item1 != null)
+			{
+				Proxies.Add(switches.Item1);
+			}
+			Proxies.AddRange(variables.Select((RbIntegerProxy v) => v.ProxiedValue));
+			_variablesCache = new GameVariables(switches.Item2, variables);
+		}
+		return _variablesCache.Value;
 	}
 
 	public override IEnumerable<IReadOnlyList<IGameValue<int>>> GetItems(IList<string> errorMessagesOut)

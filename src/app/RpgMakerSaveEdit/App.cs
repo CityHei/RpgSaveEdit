@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace RpgMakerSaveEdit;
@@ -37,6 +38,7 @@ public class App : Application
 		InitializeComponent();
 		Mark("app resources loaded");
 		AppDomain.CurrentDomain.UnhandledException += LogException;
+		DispatcherUnhandledException += OnDispatcherUnhandledException;
 		string[] args = e.Args;
 		string path;
 		if (args.Length != 0 && File.Exists(args[0]))
@@ -72,6 +74,26 @@ public class App : Application
 	private static void LogException(object sender, UnhandledExceptionEventArgs args)
 	{
 		Log.LogException(args.ExceptionObject);
+	}
+
+	/// <summary>
+	/// A failing click used to take the whole window down with it, and every edit that was still
+	/// only in memory with it. Report it, keep the window alive, leave the trace in the log.
+	/// </summary>
+	private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs args)
+	{
+		Log.LogException(args.Exception);
+		string text = "这一步没做成，窗口里的其他改动还在。\n\n" + args.Exception.Message;
+		Window owner = base.MainWindow;
+		if (owner != null && owner.IsLoaded)
+		{
+			MessageBox.Show(owner, text, "存档编辑器", MessageBoxButton.OK, MessageBoxImage.Warning);
+		}
+		else
+		{
+			MessageBox.Show(text, "存档编辑器", MessageBoxButton.OK, MessageBoxImage.Warning);
+		}
+		args.Handled = true;
 	}
 
 	[DebuggerNonUserCode]

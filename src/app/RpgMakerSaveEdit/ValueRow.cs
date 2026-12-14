@@ -50,6 +50,9 @@ internal sealed class ValueRow : INotifyPropertyChanged
 
 	public bool HasDescription => Description.Length > 0;
 
+	/// <summary>Called just before a new value lands, with the value it replaces, so the page can journal it.</summary>
+	public Action<ValueRow, int> Writing;
+
 	public int Value
 	{
 		get
@@ -58,10 +61,12 @@ internal sealed class ValueRow : INotifyPropertyChanged
 		}
 		set
 		{
-			if (Source.Value == value)
+			int previous = Source.Value;
+			if (previous == value)
 			{
 				return;
 			}
+			Writing?.Invoke(this, previous);
 			Source.Value = value;
 			Raise("Value");
 			Raise("ValueText");
@@ -113,9 +118,15 @@ internal static class Display
 		{
 			return "金钱";
 		}
-		if (label.StartsWith("Class ", StringComparison.Ordinal) && label.EndsWith(" XP", StringComparison.Ordinal))
+		// A variable literally named "Class XP" satisfies both tests at once; cutting the
+		// middle out of it would ask for a negative length and throw on page build.
+		const string classPrefix = "Class ";
+		const string classSuffix = " XP";
+		if (label.Length > classPrefix.Length + classSuffix.Length &&
+			label.StartsWith(classPrefix, StringComparison.Ordinal) &&
+			label.EndsWith(classSuffix, StringComparison.Ordinal))
 		{
-			return "经验 · " + label.Substring(6, label.Length - 9);
+			return "经验 · " + label.Substring(classPrefix.Length, label.Length - classPrefix.Length - classSuffix.Length);
 		}
 		if (label.StartsWith("Bonus ", StringComparison.Ordinal))
 		{

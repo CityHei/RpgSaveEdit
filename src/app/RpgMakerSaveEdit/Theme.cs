@@ -24,6 +24,7 @@ internal static class Theme
 	public static readonly Color SidebarColor = Color.FromRgb(0xF1, 0xEE, 0xE6);
 	public static readonly Color SurfaceColor = Color.FromRgb(0xFF, 0xFF, 0xFF);
 	public static readonly Color LineColor = Color.FromRgb(0xE4, 0xDF, 0xD4);
+	public static readonly Color LineSoftColor = Color.FromRgb(0xF0, 0xEC, 0xE3);
 	public static readonly Color LineStrongColor = Color.FromRgb(0xD3, 0xCC, 0xBD);
 	public static readonly Color AccentColor = Color.FromRgb(0x3F, 0x7A, 0x5E);
 	public static readonly Color AccentHoverColor = Color.FromRgb(0x35, 0x6A, 0x51);
@@ -139,6 +140,25 @@ internal static class Theme
 		}
 	}
 
+	private static Style _menuPopup;
+	/// <summary>Popup chrome for a ContextMenu: no theme icon gutter, one rounded surface.</summary>
+	public static Style MenuPopup
+	{
+		get
+		{
+			return _menuPopup ?? (_menuPopup = BuildMenuPopupStyle());
+		}
+	}
+
+	private static Style _menuSeparator;
+	public static Style MenuSeparator
+	{
+		get
+		{
+			return _menuSeparator ?? (_menuSeparator = BuildMenuSeparatorStyle());
+		}
+	}
+
 	private static Dictionary<string, ControlTemplate> _templates;
 
 	// --- small element helpers --------------------------------------------
@@ -166,9 +186,15 @@ internal static class Theme
 		};
 	}
 
+	/// <summary>Hex literal for XAML markup. Alpha is kept: dropping it turned every
+	/// translucent brush (Transparent among them) into opaque black.</summary>
 	public static string Hex(Color color)
 	{
-		return "#" + color.R.ToString("X2") + color.G.ToString("X2") + color.B.ToString("X2");
+		if (color.A == byte.MaxValue)
+		{
+			return "#" + color.R.ToString("X2") + color.G.ToString("X2") + color.B.ToString("X2");
+		}
+		return "#" + color.A.ToString("X2") + color.R.ToString("X2") + color.G.ToString("X2") + color.B.ToString("X2");
 	}
 
 	public static string Hex(Brush brush)
@@ -177,7 +203,9 @@ internal static class Theme
 		{
 			return Hex(solid.Color);
 		}
-		return "#000000";
+		// A gradient has no hex spelling; naming the keyword keeps the markup honest
+		// instead of painting the slot black.
+		return "Transparent";
 	}
 
 	private static SolidColorBrush Frozen(Color color)
@@ -456,21 +484,73 @@ internal static class Theme
 		style.Setters.Add(new Setter(Control.FontFamilyProperty, UiFont));
 		style.Setters.Add(new Setter(Control.FontSizeProperty, 13.0));
 		style.Setters.Add(new Setter(Control.ForegroundProperty, Ink));
-		style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12.0, 7.0, 14.0, 8.0)));
+		style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(13.0, 7.0, 13.0, 8.0)));
 		style.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 180.0));
 		style.Setters.Add(new Setter(Control.TemplateProperty, Template("MenuItem.Row", $@"
 <ControlTemplate TargetType='{{x:Type MenuItem}}'>
   <Border x:Name='Bd' Background='Transparent' CornerRadius='5' Padding='{{TemplateBinding Padding}}' SnapsToDevicePixels='True'>
-    <ContentPresenter ContentSource='Header' RecognizesAccessKey='True' VerticalAlignment='Center' />
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width='*' />
+        <ColumnDefinition Width='Auto' />
+      </Grid.ColumnDefinitions>
+      <ContentPresenter ContentSource='Header' RecognizesAccessKey='True' VerticalAlignment='Center' />
+      <TextBlock x:Name='Gesture' Grid.Column='1' Margin='26,0,0,0' VerticalAlignment='Center' FontSize='11.5'
+                 FontFamily='{MonoFontName}' Foreground='{Hex(MutedColor)}' Text='{{TemplateBinding InputGestureText}}' />
+    </Grid>
   </Border>
   <ControlTemplate.Triggers>
     <Trigger Property='IsHighlighted' Value='True'>
       <Setter TargetName='Bd' Property='Background' Value='{Hex(AccentSoftColor)}' />
+      <Setter TargetName='Gesture' Property='Foreground' Value='{Hex(Ink2Color)}' />
     </Trigger>
     <Trigger Property='IsEnabled' Value='False'>
       <Setter Property='Foreground' Value='{Hex(MutedColor)}' />
     </Trigger>
   </ControlTemplate.Triggers>
+</ControlTemplate>")));
+		style.Seal();
+		return style;
+	}
+
+	/// <summary>
+	/// The stock ContextMenu template reserves a ~28px icon gutter on the left and paints it
+	/// with a system grey. Our items have no icons, so that gutter just pushed the text off the
+	/// surface and stopped the hover highlight short of the left edge: own the template instead.
+	/// </summary>
+	private static Style BuildMenuPopupStyle()
+	{
+		Style style = new Style(typeof(ContextMenu));
+		style.Setters.Add(new Setter(Control.BackgroundProperty, Surface));
+		style.Setters.Add(new Setter(Control.BorderBrushProperty, LineStrong));
+		style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1.0)));
+		style.Setters.Add(new Setter(Control.FontFamilyProperty, UiFont));
+		style.Setters.Add(new Setter(Control.FontSizeProperty, 13.0));
+		style.Setters.Add(new Setter(Control.ForegroundProperty, Ink));
+		style.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 196.0));
+		style.Setters.Add(new Setter(Control.TemplateProperty, Template("ContextMenu.Popup", @"
+<ControlTemplate TargetType='{x:Type ContextMenu}'>
+  <Border Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}'
+          BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='7' Padding='4,5,4,5'
+          SnapsToDevicePixels='True'>
+    <ScrollViewer Focusable='False' HorizontalScrollBarVisibility='Hidden' VerticalScrollBarVisibility='Auto'>
+      <ItemsPresenter SnapsToDevicePixels='True' />
+    </ScrollViewer>
+  </Border>
+</ControlTemplate>")));
+		style.Seal();
+		return style;
+	}
+
+	private static Style BuildMenuSeparatorStyle()
+	{
+		Style style = new Style(typeof(Separator));
+		style.Setters.Add(new Setter(Control.BackgroundProperty, Line));
+		style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(10.0, 4.0, 10.0, 4.0)));
+		// The stock template draws its own system-grey rule and ignores Background.
+		style.Setters.Add(new Setter(Control.TemplateProperty, Template("Separator.Menu", @"
+<ControlTemplate TargetType='{x:Type Separator}'>
+  <Border Background='{TemplateBinding Background}' Height='1' SnapsToDevicePixels='True' />
 </ControlTemplate>")));
 		style.Seal();
 		return style;

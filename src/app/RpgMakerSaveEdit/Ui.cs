@@ -17,6 +17,13 @@ internal static class Ui
 
 	private static ImageSource _mark;
 
+	// Loose XAML is parsed by the reflection-based reader, which costs several
+	// milliseconds per fragment. Templates are sealed (frozen) so one instance
+	// can be shared for the life of the process.
+	private static readonly Dictionary<string, DataTemplate> DataTemplateCache = new Dictionary<string, DataTemplate>();
+
+	private static readonly Dictionary<string, ControlTemplate> ControlTemplateCache = new Dictionary<string, ControlTemplate>();
+
 	/// <summary>Inserts the WPF namespaces into the root tag of a loose XAML fragment.</summary>
 	public static string WithNamespaces(string xaml)
 	{
@@ -32,16 +39,30 @@ internal static class Ui
 
 	public static DataTemplate DataTemplate(string xaml)
 	{
-		DataTemplate template = (DataTemplate)XamlReader.Parse(WithNamespaces(xaml));
-		template.Seal();
-		return template;
+		lock (DataTemplateCache)
+		{
+			if (!DataTemplateCache.TryGetValue(xaml, out DataTemplate template))
+			{
+				template = (DataTemplate)XamlReader.Parse(WithNamespaces(xaml));
+				template.Seal();
+				DataTemplateCache[xaml] = template;
+			}
+			return template;
+		}
 	}
 
 	public static ControlTemplate Template(string xaml)
 	{
-		ControlTemplate template = (ControlTemplate)XamlReader.Parse(WithNamespaces(xaml));
-		template.Seal();
-		return template;
+		lock (ControlTemplateCache)
+		{
+			if (!ControlTemplateCache.TryGetValue(xaml, out ControlTemplate template))
+			{
+				template = (ControlTemplate)XamlReader.Parse(WithNamespaces(xaml));
+				template.Seal();
+				ControlTemplateCache[xaml] = template;
+			}
+			return template;
+		}
 	}
 
 	/// <summary>The mascot from the application icon, used sparingly.</summary>

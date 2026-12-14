@@ -4,10 +4,10 @@ using System.ComponentModel;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
-using System.Windows.Threading;
 using RpgMakerSaveEdit.Editing;
 
 namespace RpgMakerSaveEdit;
@@ -17,6 +17,9 @@ internal sealed class SwitchRow : INotifyPropertyChanged
 	private static readonly Regex IdPrefix = new Regex("^(?<id>\\d+):\\s*(?<label>.*)$", RegexOptions.Compiled);
 
 	private readonly IGameValue<bool> _source;
+
+	/// <summary>Called just before a new value lands, with the value it replaces, so the page can journal it.</summary>
+	public Action<SwitchRow, bool> Writing;
 
 	public SwitchRow(IGameValue<bool> source)
 	{
@@ -46,10 +49,12 @@ internal sealed class SwitchRow : INotifyPropertyChanged
 		}
 		set
 		{
-			if (_source.Value == value)
+			bool previous = _source.Value;
+			if (previous == value)
 			{
 				return;
 			}
+			Writing?.Invoke(this, previous);
 			_source.Value = value;
 			PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Value"));
 			Changed?.Invoke(this);
@@ -64,19 +69,36 @@ internal sealed class SwitchRow : INotifyPropertyChanged
 /// <summary>Switch list with a whole-list "all on / all off" action.</summary>
 internal sealed class SwitchPage : PageView
 {
+	private const int MaxUndoDepth = 32;
+
+	private readonly struct UndoEntry
+	{
+		public UndoEntry(SwitchRow row, bool previous)
+		{
+			Row = row;
+			Previous = previous;
+		}
+
+		public SwitchRow Row { get; }
+
+		public bool Previous { get; }
+	}
+
 	private readonly List<SwitchRow> _rows = new List<SwitchRow>();
+
+	private readonly List<List<UndoEntry>> _undo = new List<List<UndoEntry>>();
 
 	private ListCollectionView _view;
 
-	private TextBox _filterBox;
-
-	private TextBlock _filterHint;
+	private FilterField _filter;
 
 	private TextBlock _metaText;
 
-	private DispatcherTimer _filterTimer;
+	private List<UndoEntry> _capture;
 
-	private string _filter = string.Empty;
+	private bool _undoing;
+
+	private int _onCount;
 
 	public SwitchPage()
 	{
@@ -97,10 +119,11 @@ internal sealed class SwitchPage : PageView
 			{
 				return string.Empty;
 			}
-			int on = _rows.Count(r => r.Value);
-			return "开启 " + on.ToString("N0") + " / 共 " + _rows.Count.ToString("N0");
+			return "开启 " + _onCount.ToString("N0") + " / 共 " + _rows.Count.ToString("N0");
 		}
 	}
+
+	public override bool CanUndo => _undo.Count > 0;
 
 	public override void Build(SavedGame game)
 	{
@@ -114,12 +137,19 @@ internal sealed class SwitchPage : PageView
 		foreach (IGameValue<bool> value in switches)
 		{
 			SwitchRow row = new SwitchRow(value);
+			row.Writing += OnRowWriting;
 			row.Changed += delegate
 			{
-				RaiseMeta();
+				// Bulk actions and undo count once at the end, not once per row.
+				if (_capture == null && !_undoing)
+				{
+					CountOn();
+					RaiseEdited();
+				}
 			};
 			_rows.Add(row);
 		}
+		CountOn();
 		UIElement toolbar = BuildToolbar();
 		Grid.SetRow(toolbar, 0);
 		Children.Add(toolbar);
@@ -127,6 +157,23 @@ internal sealed class SwitchPage : PageView
 		Grid.SetRow(body, 1);
 		Children.Add(body);
 		IsBuilt = true;
+	}
+
+	/// <summary>
+	/// One pass over the rows. Called once after a bulk action instead of from
+	/// every row, which kept the whole list counting itself n times.
+	/// </summary>
+	private void CountOn()
+	{
+		int on = 0;
+		foreach (SwitchRow row in _rows)
+		{
+			if (row.Value)
+			{
+				on++;
+			}
+		}
+		_onCount = on;
 	}
 
 	private UIElement EmptyBlock()
@@ -156,33 +203,14 @@ internal sealed class SwitchPage : PageView
 
 	private UIElement BuildToolbar()
 	{
-		Grid bar = new Grid { Margin = new Thickness(20.0, 2.0, 20.0, 10.0) };
+		Grid bar = new Grid { Margin = new Thickness(20.0, 4.0, 20.0, 10.0) };
 		bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 		bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
 		bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-		Grid field = new Grid { Width = 248.0, VerticalAlignment = VerticalAlignment.Center };
-		_filterBox = new TextBox
-		{
-			Height = 32.0,
-			Style = Theme.Field,
-			ToolTip = "按名称或编号筛选"
-		};
-		_filterBox.TextChanged += OnFilterChanged;
-		field.Children.Add(_filterBox);
-		_filterHint = new TextBlock
-		{
-			Text = "筛选名称或编号",
-			FontFamily = Theme.UiFont,
-			FontSize = 13.0,
-			Foreground = Theme.Muted,
-			Margin = new Thickness(11.0, 0.0, 0.0, 0.0),
-			VerticalAlignment = VerticalAlignment.Center,
-			IsHitTestVisible = false
-		};
-		field.Children.Add(_filterHint);
-		Grid.SetColumn(field, 0);
-		bar.Children.Add(field);
+		_filter = new FilterField("筛选名称或编号", "按名称或编号筛选，Ctrl+F 可以直接跳到这里");
+		_filter.TextChanged += ApplyFilter;
+		bar.Children.Add(_filter.Element);
 
 		_metaText = new TextBlock
 		{
@@ -204,7 +232,7 @@ internal sealed class SwitchPage : PageView
 		Button on = new Button
 		{
 			Content = "全部开启",
-			Style = Theme.PrimaryButton,
+			Style = Theme.SoftButton,
 			Height = 32.0,
 			ToolTip = "把筛选结果里的开关全部打开"
 		};
@@ -228,6 +256,8 @@ internal sealed class SwitchPage : PageView
 		right.Children.Add(off);
 		Grid.SetColumn(right, 2);
 		bar.Children.Add(right);
+		AutomationProperties.SetAutomationId(on, "SwitchesOn");
+		AutomationProperties.SetAutomationId(off, "SwitchesOff");
 		return bar;
 	}
 
@@ -251,7 +281,7 @@ internal sealed class SwitchPage : PageView
 
 		list.ItemTemplate = Ui.DataTemplate($@"
 <DataTemplate>
-  <StackPanel Orientation='Horizontal' Height='32' Background='Transparent'>
+  <StackPanel Orientation='Horizontal' Height='34' Background='Transparent'>
     <TextBlock Text='{{Binding Id}}' Width='44' Margin='20,0,8,0' VerticalAlignment='Center'
                FontFamily='{Theme.MonoFontName}' FontSize='11.5' Foreground='{Theme.Hex(Theme.MutedColor)}' />
     <CheckBox IsChecked='{{Binding Value, Mode=TwoWay}}' Content='{{Binding Label}}' VerticalAlignment='Center' />
@@ -260,6 +290,7 @@ internal sealed class SwitchPage : PageView
 		_view = (ListCollectionView)CollectionViewSource.GetDefaultView(_rows);
 		_view.Filter = FilterRow;
 		list.ItemsSource = _view;
+		AutomationProperties.SetAutomationId(list, "SwitchList");
 		Grid.SetRow(list, 1);
 		host.Children.Add(list);
 		return host;
@@ -270,7 +301,7 @@ internal sealed class SwitchPage : PageView
 		Style style = new Style(typeof(ListBoxItem));
 		style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
 		style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0.0)));
-		style.Setters.Add(new Setter(FrameworkElement.HeightProperty, 32.0));
+		style.Setters.Add(new Setter(FrameworkElement.HeightProperty, 34.0));
 		style.Setters.Add(new Setter(Control.TemplateProperty, Ui.Template($@"
 <ControlTemplate TargetType='ListBoxItem'>
   <Border x:Name='Bd' Background='Transparent' SnapsToDevicePixels='True'>
@@ -291,53 +322,113 @@ internal sealed class SwitchPage : PageView
 
 	private bool FilterRow(object item)
 	{
-		if (_filter.Length == 0)
+		string text = _filter.Text;
+		if (text.Length == 0)
 		{
 			return true;
 		}
 		SwitchRow row = item as SwitchRow;
-		return row != null && (row.Label.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) >= 0
-			|| row.Id.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) >= 0);
+		return row != null && (row.Label.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0
+			|| row.Id.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0);
 	}
 
-	private void OnFilterChanged(object sender, TextChangedEventArgs e)
+	private void ApplyFilter()
 	{
-		_filterHint.Visibility = _filterBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
 		if (_view == null)
 		{
 			return;
 		}
-		if (_filterTimer == null)
+		_view.Refresh();
+	}
+
+	// ------------------------------------------------------------------
+	// undo journal
+	// ------------------------------------------------------------------
+	private void OnRowWriting(SwitchRow row, bool previous)
+	{
+		if (_undoing)
 		{
-			_filterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160.0) };
-			_filterTimer.Tick += delegate
-			{
-				_filterTimer.Stop();
-				_filter = _filterBox.Text.Trim();
-				_view.Refresh();
-			};
+			return;
 		}
-		_filterTimer.Stop();
-		_filterTimer.Start();
+		UndoEntry entry = new UndoEntry(row, previous);
+		if (_capture != null)
+		{
+			_capture.Add(entry);
+			return;
+		}
+		PushUndo(new List<UndoEntry> { entry });
+	}
+
+	private void PushUndo(List<UndoEntry> group)
+	{
+		_undo.Add(group);
+		while (_undo.Count > MaxUndoDepth)
+		{
+			_undo.RemoveAt(0);
+		}
+	}
+
+	public override void Undo()
+	{
+		if (_undo.Count == 0)
+		{
+			return;
+		}
+		List<UndoEntry> group = _undo[_undo.Count - 1];
+		_undo.RemoveAt(_undo.Count - 1);
+		int restored = 0;
+		_undoing = true;
+		try
+		{
+			foreach (UndoEntry entry in group)
+			{
+				try
+				{
+					entry.Row.Value = entry.Previous;
+					restored++;
+				}
+				catch
+				{
+					// A read-only entry cannot be restored; the rest of the group still moves back.
+				}
+			}
+		}
+		finally
+		{
+			_undoing = false;
+		}
+		CountOn();
+		RaiseEdited();
+		Report("已撤销 " + restored.ToString("N0") + " 个开关");
 	}
 
 	private void SetAll(bool value)
 	{
-		SetAllCore(value);
-	}
-
-	private void SetAllCore(bool value)
-	{
+		List<UndoEntry> group = new List<UndoEntry>();
+		List<UndoEntry> outer = _capture;
+		_capture = group;
 		int changed = 0;
-		foreach (SwitchRow row in _view.Cast<SwitchRow>())
+		try
 		{
-			if (row.Value != value)
+			foreach (SwitchRow row in _view.Cast<SwitchRow>())
 			{
-				row.Value = value;
-				changed++;
+				if (row.Value != value)
+				{
+					row.Value = value;
+					changed++;
+				}
 			}
 		}
-		RaiseMeta();
+		finally
+		{
+			_capture = outer;
+		}
+		if (group.Count > 0)
+		{
+			PushUndo(group);
+		}
+		CountOn();
+		RaiseEdited();
 		Report((value ? "已开启 " : "已关闭 ") + changed.ToString("N0") + " 个开关");
 	}
 
@@ -346,10 +437,3 @@ internal sealed class SwitchPage : PageView
 		RaiseMeta();
 	}
 }
-
-
-
-
-
-
-

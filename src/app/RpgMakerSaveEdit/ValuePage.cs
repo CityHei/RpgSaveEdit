@@ -3,12 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
-using System.Windows.Threading;
 using RpgMakerSaveEdit.Editing;
 
 namespace RpgMakerSaveEdit;
@@ -16,19 +15,39 @@ namespace RpgMakerSaveEdit;
 /// <summary>An editable table of integer game values (items, party, variables).</summary>
 internal sealed class ValuePage : PageView, IBatchPage
 {
+	/// <summary>A previous value kept so one user action can be undone as a unit.</summary>
+	private readonly struct UndoEntry
+	{
+		public UndoEntry(ValueRow row, int previous)
+		{
+			Row = row;
+			Previous = previous;
+		}
+
+		public ValueRow Row { get; }
+
+		public int Previous { get; }
+	}
+
+	private const double IdColumnWidth = 56.0;
+
+	private const double IdColumnGutter = 10.0;
+
+	private const double ValueColumnWidth = 132.0;
+
+	private const int MaxUndoDepth = 32;
+
 	private readonly string _title;
 
 	private readonly bool _withSum;
 
 	private readonly bool _grouped;
 
-	private readonly bool _compact;
-
-	private readonly bool _batchControls;
-
 	private readonly Func<SavedGame, IReadOnlyList<IReadOnlyList<IGameValue<int>>>> _load;
 
 	private readonly string _emptyText;
+
+	private readonly List<List<UndoEntry>> _undo = new List<List<UndoEntry>>();
 
 	private IReadOnlyList<IReadOnlyList<IGameValue<int>>> _tables;
 
@@ -38,39 +57,25 @@ internal sealed class ValuePage : PageView, IBatchPage
 
 	private DataGrid _grid;
 
-	private DataGridColumn _labelColumn;
+	private DataGridTemplateColumn _idColumn;
 
-	private bool _hasIdColumn;
-
-
-
-	private TextBox _filterBox;
-
-	private TextBlock _filterHint;
-
-	private TextBox _valueBox;
-
-	private TextBlock _selectionText;
-
-	private TextBlock _emptyOverlay;
+	private FilterField _filter;
 
 	private StackPanel _partySwitcher;
 
-	private Button _applyButton;
+	private TextBlock _emptyOverlay;
 
-	private Button _clearButton;
+	private List<UndoEntry> _capture;
 
-	private DispatcherTimer _filterTimer;
+	private bool _columnsReady;
 
-	private string _filter = string.Empty;
+	private bool _undoing;
 
 	private int _tableIndex;
 
 	public ValuePage(string title, bool withSum, bool grouped, string emptyText,
-		Func<SavedGame, IReadOnlyList<IReadOnlyList<IGameValue<int>>>> load, bool compact = false, bool batchControls = true)
+		Func<SavedGame, IReadOnlyList<IReadOnlyList<IGameValue<int>>>> load)
 	{
-		_compact = compact;
-		_batchControls = batchControls;
 		_title = title;
 		_withSum = withSum;
 		_grouped = grouped;
@@ -102,6 +107,8 @@ internal sealed class ValuePage : PageView, IBatchPage
 		}
 	}
 
+	public override bool CanUndo => _undo.Count > 0;
+
 	public override void Build(SavedGame game)
 	{
 		_tables = _load(game) ?? (IReadOnlyList<IReadOnlyList<IGameValue<int>>>)Array.Empty<IReadOnlyList<IGameValue<int>>>();
@@ -112,17 +119,10 @@ internal sealed class ValuePage : PageView, IBatchPage
 			IsBuilt = true;
 			return;
 		}
+		UIElement toolbar = BuildToolbar();
+		Grid.SetRow(toolbar, 0);
+		Children.Add(toolbar);
 		UIElement body = BuildGrid();
-		if (_compact)
-		{
-			AddFloatingBar((Grid)body);
-		}
-		else
-		{
-			UIElement toolbar = BuildToolbar();
-			Grid.SetRow(toolbar, 0);
-			Children.Add(toolbar);
-		}
 		Grid.SetRow(body, 1);
 		Children.Add(body);
 		LoadTable(0);
@@ -169,219 +169,28 @@ internal sealed class ValuePage : PageView, IBatchPage
 	{
 		Grid bar = new Grid
 		{
-			Margin = new Thickness(20.0, 2.0, 20.0, 10.0)
+			Margin = new Thickness(20.0, 4.0, 20.0, 10.0)
 		};
 		bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 		bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
 		bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-		StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-		_partySwitcher = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 0.0, 12.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
-		left.Children.Add(_partySwitcher);
-
-		Grid field = new Grid { Width = 248.0, VerticalAlignment = VerticalAlignment.Center };
-		_filterBox = new TextBox
-		{
-			Height = 32.0,
-			Style = Theme.Field,
-			ToolTip = "按名称或编号筛选，Ctrl+F 可以直接跳到这里"
-		};
-		_filterBox.TextChanged += OnFilterTextChanged;
-		_filterBox.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
-		{
-			if (e.Key == Key.Escape && _filterBox.Text.Length > 0)
-			{
-				_filterBox.Clear();
-				e.Handled = true;
-			}
-		};
-		field.Children.Add(_filterBox);
-		_filterHint = new TextBlock
-		{
-			Text = "筛选名称或编号",
-			FontFamily = Theme.UiFont,
-			FontSize = 13.0,
-			Foreground = Theme.Muted,
-			Margin = new Thickness(11.0, 0.0, 0.0, 0.0),
-			VerticalAlignment = VerticalAlignment.Center,
-			IsHitTestVisible = false
-		};
-		field.Children.Add(_filterHint);
-		left.Children.Add(field);
-		Grid.SetColumn(left, 0);
-		bar.Children.Add(left);
-
-		StackPanel right = new StackPanel
+		_partySwitcher = new StackPanel
 		{
 			Orientation = Orientation.Horizontal,
-			HorizontalAlignment = HorizontalAlignment.Right,
+			Margin = new Thickness(0.0, 0.0, 12.0, 0.0),
 			VerticalAlignment = VerticalAlignment.Center
 		};
+		bar.Children.Add(_partySwitcher);
 
-		if (_batchControls)
-		{
-			_selectionText = new TextBlock
-			{
-				Text = string.Empty,
-				FontFamily = Theme.UiFont,
-				FontSize = 12.0,
-				Foreground = Theme.Muted,
-				VerticalAlignment = VerticalAlignment.Center,
-				Margin = new Thickness(0.0, 0.0, 10.0, 0.0),
-				MinWidth = 54.0,
-				TextAlignment = TextAlignment.Right
-			};
-			right.Children.Add(_selectionText);
-		}
-
-		if (_batchControls)
-		{
-			right.Children.Add(CreateValueBox());
-			right.Children.Add(CreateApplyButton());
-		}
-
-		Button selectAll = null;
-		if (_batchControls)
-		{
-			selectAll = new Button
-			{
-				Content = "全选",
-				Style = Theme.QuietButton,
-				Height = 32.0,
-				Margin = new Thickness(8.0, 0.0, 0.0, 0.0),
-				ToolTip = "选中当前筛选结果里的所有行（Ctrl+A）"
-			};
-			selectAll.Click += delegate
-			{
-				SelectAllFiltered();
-			};
-			right.Children.Add(selectAll);
-		}
-
-		if (_batchControls)
-		{
-			_clearButton = new Button
-			{
-				Content = "清除",
-				Style = Theme.QuietButton,
-				Height = 32.0,
-				Margin = new Thickness(6.0, 0.0, 0.0, 0.0),
-				IsEnabled = false,
-				ToolTip = "取消选择（Esc）"
-			};
-			_clearButton.Click += delegate
-			{
-				_grid.UnselectAll();
-			};
-			right.Children.Add(_clearButton);
-		}
-
-		Grid.SetColumn(right, 2);
-		bar.Children.Add(right);
-
-		System.Windows.Automation.AutomationProperties.SetAutomationId(_filterBox, "Filter");
-		if (selectAll != null)
-		{
-			System.Windows.Automation.AutomationProperties.SetAutomationId(selectAll, "SelectAll");
-		}
-		if (_clearButton != null)
-		{
-			System.Windows.Automation.AutomationProperties.SetAutomationId(_clearButton, "ClearSelection");
-		}
+		_filter = new FilterField("筛选名称或编号", "按名称或编号筛选，Ctrl+F 可以直接跳到这里");
+		_filter.TextChanged += ApplyFilter;
+		Grid.SetColumn(_filter.Element, 1);
+		bar.Children.Add(_filter.Element);
+		Grid.SetColumn(_partySwitcher, 0);
 		return bar;
 	}
 
-	private Grid CreateValueBox()
-	{
-		_valueBox = new TextBox
-		{
-			Width = 78.0,
-			Height = 32.0,
-			Style = Theme.Field,
-			FontFamily = Theme.MonoFont,
-			HorizontalContentAlignment = HorizontalAlignment.Right,
-			ToolTip = "要写入选中行的数值，回车即可应用"
-		};
-		_valueBox.PreviewTextInput += OnValuePreviewTextInput;
-		_valueBox.KeyDown += OnValueKeyDown;
-		Grid valueHost = new Grid { Margin = new Thickness(0.0, 0.0, 8.0, 0.0) };
-		valueHost.Children.Add(_valueBox);
-		TextBlock valueHint = new TextBlock
-		{
-			Text = "数值",
-			FontFamily = Theme.UiFont,
-			FontSize = 12.5,
-			Foreground = Theme.Muted,
-			HorizontalAlignment = HorizontalAlignment.Right,
-			Margin = new Thickness(0.0, 0.0, 10.0, 0.0),
-			VerticalAlignment = VerticalAlignment.Center,
-			IsHitTestVisible = false
-		};
-		valueHost.Children.Add(valueHint);
-		_valueBox.TextChanged += delegate
-		{
-			valueHint.Visibility = _valueBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-		};
-		System.Windows.Automation.AutomationProperties.SetAutomationId(_valueBox, "BatchValue");
-		return valueHost;
-	}
-
-	private Button CreateApplyButton()
-	{
-		_applyButton = new Button
-		{
-			Content = "应用",
-			Style = Theme.PrimaryButton,
-			Height = 32.0,
-			IsEnabled = false,
-			ToolTip = "把上面的数值写入所有选中行（Ctrl+Enter 可用当前行的值填充）"
-		};
-		_applyButton.Click += delegate
-		{
-			ApplyValue();
-		};
-		System.Windows.Automation.AutomationProperties.SetAutomationId(_applyButton, "BatchApply");
-		return _applyButton;
-	}
-
-	private void AddFloatingBar(Grid body)
-	{
-		StackPanel cluster = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-		_selectionText = new TextBlock
-		{
-			Text = "未选中",
-			FontFamily = Theme.UiFont,
-			FontSize = 12.0,
-			Foreground = Theme.Muted,
-			VerticalAlignment = VerticalAlignment.Center,
-			Margin = new Thickness(0.0, 0.0, 12.0, 0.0)
-		};
-		cluster.Children.Add(_selectionText);
-		cluster.Children.Add(CreateValueBox());
-		cluster.Children.Add(CreateApplyButton());
-		Border chip = new Border
-		{
-			Background = Theme.Surface,
-			BorderBrush = Theme.Line,
-			BorderThickness = new Thickness(1.0),
-			CornerRadius = new CornerRadius(10.0),
-			Padding = new Thickness(12.0, 8.0, 12.0, 8.0),
-			HorizontalAlignment = HorizontalAlignment.Right,
-			VerticalAlignment = VerticalAlignment.Bottom,
-			Margin = new Thickness(0.0, 0.0, 24.0, 24.0),
-			Child = cluster,
-			Effect = new DropShadowEffect
-			{
-				BlurRadius = 14.0,
-				ShadowDepth = 2.0,
-				Direction = 270.0,
-				Opacity = 0.14,
-				Color = Theme.InkColor
-			}
-		};
-		Grid.SetRow(chip, 1);
-		body.Children.Add(chip);
-	}
 	private UIElement BuildGrid()
 	{
 		Grid host = new Grid();
@@ -399,6 +208,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 			CanUserAddRows = false,
 			CanUserDeleteRows = false,
 			CanUserResizeRows = false,
+			CanUserResizeColumns = false,
 			CanUserReorderColumns = false,
 			CanUserSortColumns = false,
 			SelectionMode = DataGridSelectionMode.Extended,
@@ -426,6 +236,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 			UpdateSelectionState();
 		};
 		_grid.PreviewKeyDown += OnGridKeyDown;
+		_grid.SizeChanged += OnGridSizeChanged;
 
 		if (_grouped)
 		{
@@ -444,7 +255,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 			_grid.GroupStyle.Add(groupStyle);
 		}
 
-		System.Windows.Automation.AutomationProperties.SetAutomationId(_grid, "ValueGrid");
+		AutomationProperties.SetAutomationId(_grid, "ValueGrid");
 		Grid.SetRow(_grid, 1);
 		host.Children.Add(_grid);
 
@@ -464,25 +275,71 @@ internal sealed class ValuePage : PageView, IBatchPage
 		return host;
 	}
 
-	private void ConfigureColumns(bool withId)
+	/// <summary>
+	/// Columns are built once and reused for every table on this page: the label
+	/// column takes the leftover width itself, so no manual sizing per layout pass.
+	/// </summary>
+	private bool _starRefreshQueued;
+
+	/// <summary>
+	/// Star columns keep the width they were measured with while rows are
+	/// virtualized, so shrinking the table (opening the batch drawer, resizing
+	/// the window) can leave the value column drawn past the edge. Re-asserting
+	/// the star width makes the grid remeasure the rows against the new viewport.
+	/// This runs after the current layout pass: changing a column width during
+	/// one leaves the grid holding the temporary value.
+	/// </summary>
+	private void OnGridSizeChanged(object sender, SizeChangedEventArgs e)
 	{
-		_grid.Columns.Clear();
-		if (true)
+		if (_starRefreshQueued || Math.Abs(e.PreviousSize.Width - e.NewSize.Width) < 1.0)
 		{
-			_grid.Columns.Add(new DataGridTemplateColumn
+			return;
+		}
+		_starRefreshQueued = true;
+		Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+			new Action(RefreshStarColumns));
+	}
+
+	private void RefreshStarColumns()
+	{
+		_starRefreshQueued = false;
+		if (_grid == null)
+		{
+			return;
+		}
+		foreach (DataGridColumn column in _grid.Columns)
+		{
+			if (!column.Width.IsStar)
 			{
-				Width = new DataGridLength(52.0),
-				CellTemplate = Ui.DataTemplate($@"
+				continue;
+			}
+			DataGridLength star = column.Width;
+			// Both writes land in the same dispatcher turn, so the temporary
+			// pixel width is never rendered.
+			column.Width = new DataGridLength(star.Value, DataGridLengthUnitType.Pixel);
+			column.Width = star;
+		}
+	}
+
+	private void EnsureColumns()
+	{
+		if (_columnsReady)
+		{
+			return;
+		}
+		_idColumn = new DataGridTemplateColumn
+		{
+			Width = new DataGridLength(IdColumnGutter),
+			CellTemplate = Ui.DataTemplate($@"
 <DataTemplate>
   <TextBlock Text='{{Binding Id}}' FontFamily='{Theme.MonoFontName}' FontSize='11.5' Foreground='{Theme.Hex(Theme.MutedColor)}'
              HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,12,0' />
 </DataTemplate>")
-			});
-		}
-		_hasIdColumn = true;
-		DataGridTemplateColumn labelColumn = new DataGridTemplateColumn
+		};
+		_grid.Columns.Add(_idColumn);
+		_grid.Columns.Add(new DataGridTemplateColumn
 		{
-			Width = new DataGridLength(400.0),
+			Width = new DataGridLength(1.0, DataGridLengthUnitType.Star),
 			CellTemplate = Ui.DataTemplate($@"
 <DataTemplate>
   <StackPanel VerticalAlignment='Center' Margin='0,3,12,3'>
@@ -503,12 +360,10 @@ internal sealed class ValuePage : PageView, IBatchPage
     </TextBlock>
   </StackPanel>
 </DataTemplate>")
-		};
-		_labelColumn = labelColumn;
-		_grid.Columns.Add(labelColumn);
+		});
 		_grid.Columns.Add(new DataGridTemplateColumn
 		{
-			Width = new DataGridLength(120.0),
+			Width = new DataGridLength(ValueColumnWidth),
 			CellTemplate = Ui.DataTemplate($@"
 <DataTemplate>
   <TextBlock Text='{{Binding ValueText}}' FontFamily='{Theme.MonoFontName}' FontSize='14.5' Foreground='{Theme.Hex(Theme.InkColor)}'
@@ -520,22 +375,7 @@ internal sealed class ValuePage : PageView, IBatchPage
            FontSize='14.5' HorizontalContentAlignment='Right' Padding='6,2' Margin='0,2,16,2' />
 </DataTemplate>")
 		});
-	}
-	private void LayoutColumns()
-	{
-		if (_labelColumn == null || _grid == null)
-		{
-			return;
-		}
-		double available = _grid.ActualWidth - (_hasIdColumn ? 52.0 : 0.0) - 120.0;
-		if (available < 160.0)
-		{
-			available = 160.0;
-		}
-		if (Math.Abs(_labelColumn.Width.Value - available) > 0.5)
-		{
-			_labelColumn.Width = new DataGridLength(available);
-		}
+		_columnsReady = true;
 	}
 
 	private Style BuildRowStyle()
@@ -544,7 +384,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 		style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding("Description")));
 		style.Setters.Add(new Setter(Control.TemplateProperty, Ui.Template($@"
 <ControlTemplate TargetType='DataGridRow'>
-  <Border x:Name='Bd' Background='Transparent' BorderBrush='#F0ECE3' BorderThickness='0,0,0,1' SnapsToDevicePixels='True'>
+  <Border x:Name='Bd' Background='Transparent' BorderBrush='{Theme.Hex(Theme.LineSoftColor)}' BorderThickness='0,0,0,1' SnapsToDevicePixels='True'>
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width='2' />
@@ -591,14 +431,13 @@ internal sealed class ValuePage : PageView, IBatchPage
 		_rows = new List<ValueRow>(table.Count);
 		foreach (IGameValue<int> value in table)
 		{
-			_rows.Add(new ValueRow(value));
+			ValueRow row = new ValueRow(value);
+			row.Writing += OnRowWriting;
+			_rows.Add(row);
 		}
 
-		if (_partySwitcher != null)
-		{
-			_partySwitcher.Children.Clear();
-		}
-		if (_partySwitcher != null && _tables.Count > 1)
+		_partySwitcher.Children.Clear();
+		if (_tables.Count > 1)
 		{
 			for (int i = 0; i < _tables.Count; i++)
 			{
@@ -629,15 +468,12 @@ internal sealed class ValuePage : PageView, IBatchPage
 			_view.GroupDescriptions.Add(new PropertyGroupDescription("GroupName"));
 		}
 		_view.Filter = FilterRow;
-		ConfigureColumns(_rows.Any(r => r.HasId));
-		_grid.SizeChanged += delegate
-		{
-			LayoutColumns();
-		};
+		EnsureColumns();
+		_idColumn.Width = new DataGridLength(_rows.Any(r => r.HasId) ? IdColumnWidth : IdColumnGutter);
 		_grid.ItemsSource = _view;
-		if (_filterBox != null)
+		if (_filter != null && _filter.Text.Length > 0)
 		{
-			_filterBox.Clear();
+			ApplyFilter();
 		}
 		UpdateSelectionState();
 		RaiseMeta();
@@ -645,7 +481,8 @@ internal sealed class ValuePage : PageView, IBatchPage
 
 	private bool FilterRow(object item)
 	{
-		if (_filter.Length == 0)
+		string text = _filter.Text;
+		if (text.Length == 0)
 		{
 			return true;
 		}
@@ -654,58 +491,20 @@ internal sealed class ValuePage : PageView, IBatchPage
 		{
 			return false;
 		}
-		return row.Label.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) >= 0
-			|| row.Id.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) >= 0
-			|| row.Description.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) >= 0;
-	}
-
-	private void OnFilterTextChanged(object sender, TextChangedEventArgs e)
-	{
-		_filterHint.Visibility = _filterBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-		if (_view == null)
-		{
-			return;
-		}
-		if (_filterTimer == null)
-		{
-			_filterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160.0) };
-			_filterTimer.Tick += delegate
-			{
-				_filterTimer.Stop();
-				ApplyFilter();
-			};
-		}
-		_filterTimer.Stop();
-		_filterTimer.Start();
+		return row.Label.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0
+			|| row.Id.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0
+			|| row.Description.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
 	}
 
 	private void ApplyFilter()
 	{
-		_filter = _filterBox.Text.Trim();
+		if (_view == null)
+		{
+			return;
+		}
 		_view.Refresh();
-		_emptyOverlay.Visibility = _view.IsEmpty && _filter.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+		_emptyOverlay.Visibility = _view.IsEmpty && _filter.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 		UpdateSelectionState();
-	}
-
-	private void OnValuePreviewTextInput(object sender, TextCompositionEventArgs e)
-	{
-		foreach (char c in e.Text)
-		{
-			if (!char.IsDigit(c) && c != '-')
-			{
-				e.Handled = true;
-				return;
-			}
-		}
-	}
-
-	private void OnValueKeyDown(object sender, KeyEventArgs e)
-	{
-		if (e.Key == Key.Enter)
-		{
-			ApplyValue();
-			e.Handled = true;
-		}
 	}
 
 	private void OnGridKeyDown(object sender, KeyEventArgs e)
@@ -722,21 +521,90 @@ internal sealed class ValuePage : PageView, IBatchPage
 		}
 	}
 
-	private void ApplyValue()
+	// ------------------------------------------------------------------
+	// undo journal
+	// ------------------------------------------------------------------
+	private void OnRowWriting(ValueRow row, int previous)
 	{
-		if (_valueBox.Text.Trim().Length == 0)
+		if (_undoing)
 		{
-			Report("先填一个数字");
-			_valueBox.Focus();
 			return;
 		}
-		if (!int.TryParse(_valueBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
+		UndoEntry entry = new UndoEntry(row, previous);
+		if (_capture != null)
 		{
-			Report("这个数字读不出来");
-			_valueBox.Focus();
-			_valueBox.SelectAll();
+			_capture.Add(entry);
 			return;
 		}
+		PushUndo(new List<UndoEntry> { entry });
+	}
+
+	private void PushUndo(List<UndoEntry> group)
+	{
+		_undo.Add(group);
+		while (_undo.Count > MaxUndoDepth)
+		{
+			_undo.RemoveAt(0);
+		}
+	}
+
+	public override void Undo()
+	{
+		if (_undo.Count == 0)
+		{
+			return;
+		}
+		List<UndoEntry> group = _undo[_undo.Count - 1];
+		_undo.RemoveAt(_undo.Count - 1);
+		int restored = 0;
+		_undoing = true;
+		try
+		{
+			foreach (UndoEntry entry in group)
+			{
+				try
+				{
+					entry.Row.Value = entry.Previous;
+					restored++;
+				}
+				catch
+				{
+					// A read-only entry cannot be restored; the rest of the group still moves back.
+				}
+			}
+		}
+		finally
+		{
+			_undoing = false;
+		}
+		RaiseEdited();
+		Report("已撤销 " + restored.ToString("N0") + " 项");
+	}
+
+	// ------------------------------------------------------------------
+	// editing
+	// ------------------------------------------------------------------
+	private void RunJournalized(Action mutate)
+	{
+		List<UndoEntry> group = new List<UndoEntry>();
+		List<UndoEntry> outer = _capture;
+		_capture = group;
+		try
+		{
+			mutate();
+		}
+		finally
+		{
+			_capture = outer;
+		}
+		if (group.Count > 0)
+		{
+			PushUndo(group);
+		}
+	}
+
+	private void ApplyValue(int value)
+	{
 		CommitEdits();
 		List<ValueRow> selected = SelectedRows();
 		if (selected.Count == 0)
@@ -744,20 +612,43 @@ internal sealed class ValuePage : PageView, IBatchPage
 			Report("还没有选中任何行");
 			return;
 		}
-		int changed = 0;
-		foreach (ValueRow row in selected)
+		(int changed, int skipped) = WriteRows(selected, value);
+		if (changed == 0)
 		{
-			try
-			{
-				row.Value = value;
-				changed++;
-			}
-			catch
-			{
-			}
+			Report("这些行改不了");
+			return;
 		}
-		RaiseMeta();
-		Report("已把 " + changed.ToString("N0") + " 项设为 " + value.ToString("N0"));
+		RaiseEdited();
+		Report("已把 " + changed.ToString("N0") + " 项设为 " + value.ToString("N0") + Refused(skipped));
+	}
+
+	/// <summary>Writes one value to many rows inside a single undo group. A row whose database
+	/// entry is missing throws on write, so failures are counted and handed back rather than lost.</summary>
+	private (int Changed, int Skipped) WriteRows(List<ValueRow> rows, int value)
+	{
+		int changed = 0;
+		int skipped = 0;
+		RunJournalized(delegate
+		{
+			foreach (ValueRow row in rows)
+			{
+				try
+				{
+					row.Value = value;
+					changed++;
+				}
+				catch
+				{
+					skipped++;
+				}
+			}
+		});
+		return (changed, skipped);
+	}
+
+	private static string Refused(int skipped)
+	{
+		return skipped > 0 ? "，" + skipped.ToString("N0") + " 项改不了" : "";
 	}
 
 	private void FillFromCurrent()
@@ -768,27 +659,19 @@ internal sealed class ValuePage : PageView, IBatchPage
 			return;
 		}
 		int value = current.Value;
-		int changed = 0;
-		foreach (ValueRow row in SelectedRows())
+		List<ValueRow> targets = SelectedRows().Where(row => !ReferenceEquals(row, current)).ToList();
+		if (targets.Count == 0)
 		{
-			if (ReferenceEquals(row, current))
-			{
-				continue;
-			}
-			try
-			{
-				row.Value = value;
-				changed++;
-			}
-			catch
-			{
-			}
+			return;
 		}
-		if (changed > 0)
+		(int changed, int skipped) = WriteRows(targets, value);
+		if (changed == 0)
 		{
-			RaiseMeta();
-			Report("已用 " + value.ToString("N0") + " 填充 " + changed.ToString("N0") + " 项");
+			Report("这些行改不了");
+			return;
 		}
+		RaiseEdited();
+		Report("已用 " + value.ToString("N0") + " 填充 " + changed.ToString("N0") + " 项" + Refused(skipped));
 	}
 
 	private List<ValueRow> SelectedRows()
@@ -807,19 +690,6 @@ internal sealed class ValuePage : PageView, IBatchPage
 
 	private void UpdateSelectionState()
 	{
-		int count = _grid.SelectedItems.Count;
-		if (_selectionText != null)
-		{
-			_selectionText.Text = count == 0 ? "未选中" : "已选 " + count.ToString("N0");
-		}
-		if (_applyButton != null)
-		{
-			_applyButton.IsEnabled = count > 0;
-		}
-		if (_clearButton != null)
-		{
-			_clearButton.IsEnabled = count > 0;
-		}
 		SelectionChanged?.Invoke();
 	}
 
@@ -840,21 +710,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 		{
 			return;
 		}
-		CommitEdits();
-		int changed = 0;
-		foreach (ValueRow row in SelectedRows())
-		{
-			try
-			{
-				row.Value = value;
-				changed++;
-			}
-			catch
-			{
-			}
-		}
-		RaiseMeta();
-		Report("已把 " + changed.ToString("N0") + " 项设为 " + value.ToString("N0"));
+		ApplyValue(value);
 	}
 
 	public void SelectAllVisible()
@@ -879,30 +735,18 @@ internal sealed class ValuePage : PageView, IBatchPage
 		_grid.CommitEdit(DataGridEditingUnit.Row, true);
 	}
 
+	/// <summary>Flushes a cell that is still being typed into. The window calls this on the
+	/// way to the file: without it a value entered without Enter is quietly dropped.</summary>
+	public void CommitPendingEdits()
+	{
+		if (_grid != null)
+		{
+			CommitEdits();
+		}
+	}
+
 	public void FocusFilter()
 	{
-		_filterBox?.Focus();
+		_filter?.FocusFilter();
 	}
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

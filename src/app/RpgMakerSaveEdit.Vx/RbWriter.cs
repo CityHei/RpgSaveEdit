@@ -15,7 +15,10 @@ public class RbWriter
 		{
 			if (item.StartPosition < sourceStream.Position || item.EndPosition < sourceStream.Position)
 			{
-				throw new InvalidOperationException();
+				// A bare InvalidOperationException reached the user as "保存失败：" with nothing after it.
+				throw new InvalidOperationException("Patch ranges overlap: a value covering " + item.StartPosition +
+					"-" + item.EndPosition + " was registered after the stream already passed " + sourceStream.Position +
+					" (the same value is probably registered twice).");
 			}
 			CopyToPosition(sourceStream, item.StartPosition, memoryStream);
 			WriteValue(memoryStream, item);

@@ -31,25 +31,31 @@ public class MainWindow : Window
 		public NavTab Tab;
 	}
 
-	private readonly string _path;
+	private const string AppVersion = "0.9.2";
 
-	private readonly StackPanel _tabs;
+	private const double InspectorWidth = 248.0;
+
+	private static readonly TimeSpan DrawerSlide = TimeSpan.FromMilliseconds(160.0);
+
+	private string _path;
+
+	private StackPanel _tabs;
 
 	private readonly ContentControl _host;
 
-	private readonly TextBlock _meta;
+	private TextBlock _pageMeta;
 
-	private readonly TextBlock _statusLeft;
+	private TextBlock _statusLeft;
 
-	private readonly StackPanel _statusRight;
+	private TextBlock _statusMessage;
 
-	private readonly TextBlock _statusMessage;
+	private TextBlock _statusHint;
 
-	private readonly TextBlock _statusHint;
+	private TextBlock _fileName;
 
-	private readonly TextBlock _fileName;
+	private TextBlock _dirtyDot;
 
-	private readonly Border _badgeHost;
+	private Border _badgeHost;
 
 	private readonly List<NavEntry> _entries = new List<NavEntry>();
 
@@ -65,6 +71,10 @@ public class MainWindow : Window
 
 	private StackPanel _inspectorLog;
 
+	private Button _saveButton;
+
+	private Button _drawerToggle;
+
 	private Grid _shell;
 
 	private Border _overlay;
@@ -72,6 +82,12 @@ public class MainWindow : Window
 	private SavedGame _game;
 
 	private string _currentKey;
+
+	private bool _dirty;
+
+	private bool _drawerWanted = true;
+
+	private bool _drawerOpen;
 
 	private bool _saveOnClose = true;
 
@@ -97,25 +113,71 @@ public class MainWindow : Window
 		shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 		shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.0, GridUnitType.Star) });
 		shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-		shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 		Content = shell;
 
-		// --- title strip ---------------------------------------------------
-		Grid title = new Grid { Margin = new Thickness(24.0, 0.0, 20.0, 0.0), Height = 58.0 };
-		title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-		title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		shell.Children.Add(title);
+		shell.Children.Add(BuildHeader());
+
+		// --- content + batch drawer ----------------------------------------
+		Grid contentRow = new Grid();
+		contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+		contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+		Grid.SetRow(contentRow, 1);
+		shell.Children.Add(contentRow);
+
+		_host = new ContentControl
+		{
+			HorizontalContentAlignment = HorizontalAlignment.Stretch,
+			VerticalContentAlignment = VerticalAlignment.Stretch
+		};
+		contentRow.Children.Add(_host);
+
+		_inspector = BuildInspector();
+		_inspector.Visibility = Visibility.Collapsed;
+		Grid.SetColumn(_inspector, 1);
+		contentRow.Children.Add(_inspector);
+
+		shell.Children.Add(BuildStatusBar());
+
+		_statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
+		_statusTimer.Tick += delegate
+		{
+			_statusTimer.Stop();
+			_statusMessage.Visibility = Visibility.Collapsed;
+			_statusHint.Visibility = Visibility.Visible;
+		};
+
+		BuildTabs();
+		App.Mark("window built");
+		Loaded += delegate
+		{
+			App.Mark("window loaded");
+		};
+		// Decoding starts with the window rather than on an idle beat: the parse
+		// runs on its own thread, so the first paint is not pushed later.
+		BeginLoad();
+		PreviewKeyDown += OnWindowKeyDown;
+	}
+
+	// ------------------------------------------------------------------
+	// header: identity · navigation · actions, one strip
+	// ------------------------------------------------------------------
+	private UIElement BuildHeader()
+	{
+		Grid strip = new Grid { Height = 64.0, Margin = new Thickness(24.0, 0.0, 20.0, 0.0) };
+		strip.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+		strip.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+		strip.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+		Grid.SetRow(strip, 0);
 
 		StackPanel identity = new StackPanel
 		{
 			Orientation = Orientation.Horizontal,
 			VerticalAlignment = VerticalAlignment.Center
 		};
-		Image mark = Ui.MoodImage("greet", 24.0, 1.0) ?? Ui.MarkImage(22.0, 1.0);
+		Image mark = Ui.MoodImage("greet", 26.0, 1.0) ?? Ui.MarkImage(24.0, 1.0);
 		if (mark != null)
 		{
-			mark.Margin = new Thickness(0.0, 0.0, 9.0, 0.0);
+			mark.Margin = new Thickness(0.0, 0.0, 10.0, 0.0);
 			mark.VerticalAlignment = VerticalAlignment.Center;
 			identity.Children.Add(mark);
 		}
@@ -123,33 +185,79 @@ public class MainWindow : Window
 		{
 			Text = System.IO.Path.GetFileName(_path),
 			FontFamily = Theme.UiFont,
-			FontSize = 13.5,
-			FontWeight = FontWeights.Medium,
+			FontSize = 14.0,
+			FontWeight = FontWeights.SemiBold,
 			Foreground = Theme.Ink,
 			VerticalAlignment = VerticalAlignment.Center,
 			TextTrimming = TextTrimming.CharacterEllipsis,
-			MaxWidth = 520.0,
+			MaxWidth = 360.0,
 			ToolTip = _path
 		};
 		identity.Children.Add(_fileName);
 		_badgeHost = new Border { Margin = new Thickness(10.0, 0.0, 0.0, 0.0), VerticalAlignment = VerticalAlignment.Center };
 		identity.Children.Add(_badgeHost);
-		title.Children.Add(identity);
+		_dirtyDot = new TextBlock
+		{
+			Text = "●",
+			FontFamily = Theme.UiFont,
+			FontSize = 11.0,
+			Foreground = Theme.Danger,
+			Margin = new Thickness(8.0, 0.0, 0.0, 0.0),
+			VerticalAlignment = VerticalAlignment.Center,
+			Visibility = Visibility.Collapsed,
+			ToolTip = "有改动还没写回存档（Ctrl+S 保存）"
+		};
+		identity.Children.Add(_dirtyDot);
+		strip.Children.Add(identity);
+
+		_tabs = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			VerticalAlignment = VerticalAlignment.Center,
+			Margin = new Thickness(24.0, 0.0, 0.0, 0.0)
+		};
+		Grid.SetColumn(_tabs, 1);
+		strip.Children.Add(_tabs);
 
 		StackPanel actions = new StackPanel
 		{
 			Orientation = Orientation.Horizontal,
 			VerticalAlignment = VerticalAlignment.Center
 		};
-		actions.Children.Add(new TextBlock
+		_drawerToggle = new Button
 		{
-			Text = "关闭窗口时自动保存",
-			FontFamily = Theme.UiFont,
-			FontSize = 11.0,
-			Foreground = Theme.Muted,
-			VerticalAlignment = VerticalAlignment.Center,
-			Margin = new Thickness(0.0, 0.0, 8.0, 0.0)
-		});
+			Content = "批量",
+			Style = Theme.QuietButton,
+			Height = 32.0,
+			FontSize = 12.5,
+			Margin = new Thickness(0.0, 0.0, 8.0, 0.0),
+			Padding = new Thickness(11.0, 0.0, 11.0, 0.0),
+			ToolTip = "显示或隐藏右侧批量面板（Ctrl+B）"
+		};
+		_drawerToggle.Click += delegate
+		{
+			_drawerWanted = !_drawerWanted;
+			ApplyDrawer(true);
+		};
+		System.Windows.Automation.AutomationProperties.SetAutomationId(_drawerToggle, "BatchToggle");
+		actions.Children.Add(_drawerToggle);
+
+		_saveButton = new Button
+		{
+			Content = "保存",
+			Style = Theme.PrimaryButton,
+			Height = 32.0,
+			Margin = new Thickness(0.0, 0.0, 6.0, 0.0),
+			IsEnabled = false,
+			ToolTip = "把改动写回存档（Ctrl+S）。关闭窗口同样会保存。"
+		};
+		_saveButton.Click += delegate
+		{
+			SaveChanges();
+		};
+		System.Windows.Automation.AutomationProperties.SetAutomationId(_saveButton, "SaveButton");
+		actions.Children.Add(_saveButton);
+
 		Button menu = new Button
 		{
 			Content = "⋯",
@@ -167,159 +275,128 @@ public class MainWindow : Window
 		};
 		ContextMenu context = new ContextMenu
 		{
-			Background = Theme.Surface,
-			BorderBrush = Theme.Line,
-			BorderThickness = new Thickness(1.0),
-			Padding = new Thickness(4.0),
+			Style = Theme.MenuPopup,
 			HasDropShadow = true
 		};
-		MenuItem open = new MenuItem { Header = "打开其他存档…", Style = Theme.MenuItemStyle };
-		open.Click += delegate
+		MenuItem undo = Menu("撤销上一步", "Ctrl+Z", delegate
+		{
+			UndoActive();
+		});
+		MenuItem open = Menu("打开其他存档…", "Ctrl+O", delegate
 		{
 			OpenOther();
-		};
-		MenuItem about = new MenuItem { Header = "快捷键与关于", Style = Theme.MenuItemStyle };
-		about.Click += delegate
+		});
+		MenuItem about = Menu("快捷键与关于", "", delegate
 		{
 			ShowAbout();
-		};
-		MenuItem discard = new MenuItem { Header = "不保存并退出", Style = Theme.MenuItemStyle };
-		discard.Click += delegate
+		});
+		MenuItem discard = Menu("不保存并退出", "", delegate
 		{
 			_saveOnClose = false;
 			Close();
-		};
+		});
+		context.Items.Add(undo);
 		context.Items.Add(open);
 		context.Items.Add(about);
-		context.Items.Add(new Separator { Background = Theme.Line, Margin = new Thickness(8.0, 4.0, 8.0, 4.0) });
+		context.Items.Add(new Separator { Style = Theme.MenuSeparator });
 		context.Items.Add(discard);
 		menu.ContextMenu = context;
 		actions.Children.Add(menu);
 		Grid.SetColumn(actions, 2);
-		title.Children.Add(actions);
+		strip.Children.Add(actions);
 
-		// --- content + inspector -------------------------------------------
-		Grid contentRow = new Grid();
-		contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-		contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		Grid.SetRow(contentRow, 1);
-		shell.Children.Add(contentRow);
-
-		_host = new ContentControl
+		return new Border
 		{
-			HorizontalContentAlignment = HorizontalAlignment.Stretch,
-			VerticalContentAlignment = VerticalAlignment.Stretch
-		};
-		contentRow.Children.Add(_host);
-
-		_inspector = BuildInspector();
-		Grid.SetColumn(_inspector, 1);
-		contentRow.Children.Add(_inspector);
-
-		// --- sheet tabs (bottom) -------------------------------------------
-		Border tabStrip = new Border
-		{
-			Background = Theme.Surface,
 			BorderBrush = Theme.Line,
-			BorderThickness = new Thickness(0.0, 1.0, 0.0, 0.0)
+			BorderThickness = new Thickness(0.0, 0.0, 0.0, 1.0),
+			Child = strip
 		};
-		Grid.SetRow(tabStrip, 2);
-		shell.Children.Add(tabStrip);
+	}
 
-		Grid tabRow = new Grid { Height = 44.0, Margin = new Thickness(24.0, 0.0, 24.0, 0.0) };
-		tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-		tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		tabStrip.Child = tabRow;
-
-		_tabs = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-		tabRow.Children.Add(_tabs);
-
-		_meta = new TextBlock
+	private static MenuItem Menu(string header, string gesture, RoutedEventHandler onClick)
+	{
+		MenuItem item = new MenuItem { Header = header, Style = Theme.MenuItemStyle };
+		item.Click += onClick;
+		if (gesture.Length > 0)
 		{
-			FontFamily = Theme.UiFont,
-			FontSize = 12.0,
-			Foreground = Theme.Muted,
-			VerticalAlignment = VerticalAlignment.Center,
-			HorizontalAlignment = HorizontalAlignment.Right
-		};
-		Grid.SetColumn(_meta, 2);
-		tabRow.Children.Add(_meta);
+			item.InputGestureText = gesture;
+		}
+		return item;
+	}
 
-		// --- status bar ----------------------------------------------------
+	private UIElement BuildStatusBar()
+	{
+		// The drawer sits in the row above, so the strip runs the full width and
+		// its surface colour continues under the drawer instead of stopping short.
 		Border status = new Border
 		{
-			Height = 32.0,
+			Height = 30.0,
 			Background = Theme.Surface,
 			BorderBrush = Theme.Line,
 			BorderThickness = new Thickness(0.0, 1.0, 0.0, 0.0)
 		};
-		Grid.SetRow(status, 3);
-		shell.Children.Add(status);
+		Grid.SetRow(status, 2);
 
-		Grid statusGrid = new Grid { Margin = new Thickness(24.0, 0.0, 24.0, 0.0) };
-		statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-		statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		status.Child = statusGrid;
+		Grid grid = new Grid { Margin = new Thickness(24.0, 0.0, 24.0, 0.0) };
+		grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+		grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+		grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+		status.Child = grid;
 
 		_statusLeft = new TextBlock
 		{
 			FontFamily = Theme.UiFont,
 			FontSize = 11.5,
 			Foreground = Theme.Muted,
-			VerticalAlignment = VerticalAlignment.Center,
-			TextTrimming = TextTrimming.CharacterEllipsis
+			VerticalAlignment = VerticalAlignment.Center
 		};
-		statusGrid.Children.Add(_statusLeft);
+		grid.Children.Add(_statusLeft);
 
-		_statusRight = new StackPanel
+		_pageMeta = new TextBlock
+		{
+			FontFamily = Theme.UiFont,
+			FontSize = 11.5,
+			Foreground = Theme.Muted,
+			VerticalAlignment = VerticalAlignment.Center,
+			Margin = new Thickness(10.0, 0.0, 0.0, 0.0)
+		};
+		Grid.SetColumn(_pageMeta, 1);
+		grid.Children.Add(_pageMeta);
+
+		StackPanel right = new StackPanel
 		{
 			Orientation = Orientation.Horizontal,
 			HorizontalAlignment = HorizontalAlignment.Right,
 			VerticalAlignment = VerticalAlignment.Center
 		};
-		Grid.SetColumn(_statusRight, 1);
-		statusGrid.Children.Add(_statusRight);
-
+		Grid.SetColumn(right, 2);
 		_statusHint = new TextBlock
 		{
-			Text = "Ctrl / Shift 复选 · Ctrl+Enter 填充 · Ctrl+F 筛选",
+			Text = "Ctrl / Shift 多选 · Ctrl+Enter 填充 · Ctrl+Z 撤销 · Ctrl+F 筛选",
 			FontFamily = Theme.UiFont,
 			FontSize = 11.0,
 			Foreground = Theme.Muted,
 			VerticalAlignment = VerticalAlignment.Center
 		};
-		_statusRight.Children.Add(_statusHint);
-
+		right.Children.Add(_statusHint);
 		_statusMessage = new TextBlock
 		{
 			FontFamily = Theme.UiFont,
 			FontSize = 11.5,
+			FontWeight = FontWeights.Medium,
 			Foreground = Theme.Accent,
 			VerticalAlignment = VerticalAlignment.Center,
-			Margin = new Thickness(6.0, 0.0, 0.0, 0.0),
+			Margin = new Thickness(10.0, 0.0, 0.0, 0.0),
 			Visibility = Visibility.Collapsed
 		};
-		_statusRight.Children.Add(_statusMessage);
-
-		_statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
-		_statusTimer.Tick += delegate
-		{
-			_statusTimer.Stop();
-			_statusMessage.Visibility = Visibility.Collapsed;
-			_statusHint.Visibility = Visibility.Visible;
-		};
-
-		BuildTabs();
-		App.Mark("window built");
-		Loaded += delegate
-		{
-			App.Mark("window loaded");
-			Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(BeginLoad));
-		};
-		PreviewKeyDown += OnWindowKeyDown;
+		right.Children.Add(_statusMessage);
+		grid.Children.Add(right);
+		return status;
 	}
 
+	// ------------------------------------------------------------------
+	// keyboard
+	// ------------------------------------------------------------------
 	private void OnWindowKeyDown(object sender, KeyEventArgs e)
 	{
 		if (e.Key == Key.Escape && _overlay != null && _overlay.Visibility == Visibility.Visible)
@@ -328,13 +405,50 @@ public class MainWindow : Window
 			e.Handled = true;
 			return;
 		}
-		if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && _game != null)
+		if (Keyboard.Modifiers != ModifierKeys.Control)
 		{
-			if (_host.Content is ValuePage page)
+			return;
+		}
+		// This handler runs on the tunnel, before the focused control sees the key, so the
+		// shortcuts that collide with text editing must step aside while a box has focus.
+		bool typing = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase;
+		switch (e.Key)
+		{
+		case Key.S:
+			SaveChanges();
+			e.Handled = true;
+			break;
+		case Key.Z:
+			if (!typing)
+			{
+				UndoActive();
+				e.Handled = true;
+			}
+			break;
+		case Key.A:
+			// The "全选" button promises this one; a cell or the filter box keeps it for text.
+			if (!typing && _host.Content is IBatchPage batch)
+			{
+				batch.SelectAllVisible();
+				e.Handled = true;
+			}
+			break;
+		case Key.B:
+			_drawerWanted = !_drawerWanted;
+			ApplyDrawer(true);
+			e.Handled = true;
+			break;
+		case Key.O:
+			OpenOther();
+			e.Handled = true;
+			break;
+		case Key.F:
+			if (_game != null && _host.Content is ValuePage page)
 			{
 				page.FocusFilter();
 				e.Handled = true;
 			}
+			break;
 		}
 	}
 
@@ -348,12 +462,12 @@ public class MainWindow : Window
 		AddEntry("party", "队伍", delegate
 		{
 			return new ValuePage("队伍", withSum: false, grouped: true, "这里还没有队伍数据",
-				g => new IReadOnlyList<IGameValue<int>>[1] { g.GetParty() }, batchControls: false);
+				g => new IReadOnlyList<IGameValue<int>>[1] { g.GetParty() });
 		});
 		AddEntry("items", "物品", delegate
 		{
 			return new ValuePage("物品", withSum: true, grouped: true, "这里还没有物品",
-				g => g.GetItems(new List<string>()).ToList(), batchControls: false);
+				g => g.GetItems(new List<string>()).ToList());
 		});
 		AddEntry("switches", "开关", delegate
 		{
@@ -362,7 +476,7 @@ public class MainWindow : Window
 		AddEntry("variables", "变量", delegate
 		{
 			return new ValuePage("变量", withSum: false, grouped: false, "这里还没有变量",
-				g => new IReadOnlyList<IGameValue<int>>[1] { g.GetVariables().Variables }, batchControls: false);
+				g => new IReadOnlyList<IGameValue<int>>[1] { g.GetVariables().Variables });
 		});
 	}
 
@@ -397,8 +511,12 @@ public class MainWindow : Window
 			{
 				if (_currentKey == key)
 				{
-					_meta.Text = entry.Page.PageMeta;
+					_pageMeta.Text = entry.Page.PageMeta;
 				}
+			};
+			entry.Page.Changed += delegate
+			{
+				MarkDirty();
 			};
 			if (entry.Page is IBatchPage batchPage)
 			{
@@ -429,20 +547,40 @@ public class MainWindow : Window
 			other.Tab.IsActive = other.Key == key;
 		}
 		_host.Content = entry.Page;
-		_meta.Text = entry.Page.PageMeta;
-		_inspector.Visibility = entry.Page.NodeCount > 0 && entry.Page is IBatchPage ? Visibility.Visible : Visibility.Collapsed;
+		_pageMeta.Text = entry.Page.PageMeta;
+		ApplyDrawer();
 		entry.Page.Activate();
 		UpdateInspector();
 		entry.Page.Opacity = 0.0;
 		entry.Page.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(120.0)));
 	}
 
+	private PageView ActivePage
+	{
+		get
+		{
+			NavEntry entry = _entries.FirstOrDefault(e => e.Key == _currentKey);
+			return entry?.Page;
+		}
+	}
+
+	private void UndoActive()
+	{
+		PageView page = ActivePage;
+		if (page == null || !page.CanUndo)
+		{
+			ShowMessage("这一步撤销不了");
+			return;
+		}
+		page.Undo();
+	}
+
 	// ------------------------------------------------------------------
-	// inspector
+	// batch drawer
 	// ------------------------------------------------------------------
 	private Border BuildInspector()
 	{
-		StackPanel stack = new StackPanel { Margin = new Thickness(18.0, 18.0, 18.0, 18.0) };
+		StackPanel stack = new StackPanel { Width = InspectorWidth - 36.0, Margin = new Thickness(18.0, 18.0, 18.0, 18.0) };
 		stack.Children.Add(Theme.Text("批量操作", 10.5, Theme.Muted));
 		_inspectorTitle = Theme.Text("未选中任何行", 14.0, Theme.Ink, FontWeights.SemiBold);
 		_inspectorTitle.Margin = new Thickness(0.0, 6.0, 0.0, 0.0);
@@ -456,13 +594,21 @@ public class MainWindow : Window
 		StackPanel valueRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0.0, 16.0, 0.0, 0.0) };
 		_inspectorValue = new TextBox
 		{
-			Width = 92.0,
+			Width = 88.0,
 			Height = 34.0,
 			Style = Theme.Field,
 			FontFamily = Theme.MonoFont,
 			FontSize = 14.0,
 			HorizontalContentAlignment = HorizontalAlignment.Right,
 			IsEnabled = false
+		};
+		_inspectorValue.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+		{
+			if (e.Key == Key.Enter)
+			{
+				ApplyFromInspector();
+				e.Handled = true;
+			}
 		};
 		System.Windows.Automation.AutomationProperties.SetAutomationId(_inspectorValue, "BatchValue");
 		valueRow.Children.Add(_inspectorValue);
@@ -490,12 +636,14 @@ public class MainWindow : Window
 			Style = Theme.QuietButton,
 			Height = 28.0,
 			FontSize = 12.0,
-			Padding = new Thickness(9.0, 3.0, 9.0, 4.0)
+			Padding = new Thickness(9.0, 3.0, 9.0, 4.0),
+			ToolTip = "选中当前筛选结果里的所有行（Ctrl+A）"
 		};
 		all.Click += delegate
 		{
 			(_host.Content as IBatchPage)?.SelectAllVisible();
 		};
+		System.Windows.Automation.AutomationProperties.SetAutomationId(all, "SelectAll");
 		links.Children.Add(all);
 
 		Button clear = new Button
@@ -505,13 +653,32 @@ public class MainWindow : Window
 			Height = 28.0,
 			FontSize = 12.0,
 			Margin = new Thickness(6.0, 0.0, 0.0, 0.0),
-			Padding = new Thickness(9.0, 3.0, 9.0, 4.0)
+			Padding = new Thickness(9.0, 3.0, 9.0, 4.0),
+			ToolTip = "取消选择（Esc）"
 		};
 		clear.Click += delegate
 		{
 			(_host.Content as IBatchPage)?.ClearSelection();
 		};
+		System.Windows.Automation.AutomationProperties.SetAutomationId(clear, "ClearSelection");
 		links.Children.Add(clear);
+
+		Button undoLink = new Button
+		{
+			Content = "撤销",
+			Style = Theme.QuietButton,
+			Height = 28.0,
+			FontSize = 12.0,
+			Margin = new Thickness(6.0, 0.0, 0.0, 0.0),
+			Padding = new Thickness(9.0, 3.0, 9.0, 4.0),
+			ToolTip = "回退上一步改动（Ctrl+Z）"
+		};
+		undoLink.Click += delegate
+		{
+			UndoActive();
+		};
+		System.Windows.Automation.AutomationProperties.SetAutomationId(undoLink, "Undo");
+		links.Children.Add(undoLink);
 		stack.Children.Add(links);
 
 		stack.Children.Add(new Border { Height = 1.0, Background = Theme.Line, Margin = new Thickness(0.0, 16.0, 0.0, 12.0) });
@@ -519,14 +686,81 @@ public class MainWindow : Window
 		_inspectorLog = new StackPanel { Margin = new Thickness(0.0, 8.0, 0.0, 0.0) };
 		stack.Children.Add(_inspectorLog);
 
-		return new Border
+		Border drawer = new Border
 		{
-			Width = 276.0,
+			Width = InspectorWidth,
 			Background = Theme.Surface,
 			BorderBrush = Theme.Line,
 			BorderThickness = new Thickness(1.0, 0.0, 0.0, 0.0),
+			ClipToBounds = true,
 			Child = stack
 		};
+		System.Windows.Automation.AutomationProperties.SetAutomationId(drawer, "BatchDrawer");
+		return drawer;
+	}
+
+	/// <summary>
+	/// Shows the drawer when the user wants it and the current page can batch edit.
+	/// Switching pages is not an animation: the table should already be laid out at
+	/// its final width when the new page measures its rows.
+	/// </summary>
+	private void ApplyDrawer(bool animate = false)
+	{
+		PageView page = ActivePage;
+		bool supportsBatch = page is IBatchPage && page.NodeCount > 0;
+		SetDrawerOpen(_drawerWanted && supportsBatch, animate);
+	}
+
+	/// <summary>
+	/// Opens or closes the batch drawer. The inner panel keeps its width so the
+	/// content slides in behind the edge instead of reflowing.
+	/// </summary>
+	private void SetDrawerOpen(bool open, bool animate = true)
+	{
+		if (_drawerOpen == open || _inspector == null)
+		{
+			return;
+		}
+		_drawerOpen = open;
+		if (_drawerToggle != null)
+		{
+			_drawerToggle.Style = _drawerWanted ? Theme.SoftButton : Theme.QuietButton;
+		}
+		if (!animate)
+		{
+			_inspector.BeginAnimation(WidthProperty, null);
+			_inspector.Width = open ? InspectorWidth : 0.0;
+			_inspector.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+			return;
+		}
+		if (!open)
+		{
+			AnimateDrawer(InspectorWidth, 0.0);
+			return;
+		}
+		_inspector.Visibility = Visibility.Visible;
+		AnimateDrawer(0.0, InspectorWidth);
+	}
+
+	private void AnimateDrawer(double from, double to)
+	{
+		DoubleAnimation width = new DoubleAnimation(from, to, DrawerSlide)
+		{
+			EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+		};
+		_inspector.BeginAnimation(WidthProperty, width);
+		if (to > 0.0)
+		{
+			return;
+		}
+		// Collapse after the slide so the panel does not snap away mid-animation.
+		Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
+		{
+			if (!_drawerOpen)
+			{
+				_inspector.Visibility = Visibility.Collapsed;
+			}
+		}));
 	}
 
 	private void ApplyFromInspector()
@@ -553,6 +787,12 @@ public class MainWindow : Window
 		_inspectorTitle.Text = count == 0 ? "未选中任何行" : "已选 " + count.ToString("N0") + " 项";
 		_inspectorValue.IsEnabled = count > 0;
 		_inspectorApply.IsEnabled = count > 0;
+		if (count > 0 && !_drawerOpen)
+		{
+			// Selecting rows is the moment the panel earns its space.
+			_drawerWanted = true;
+			ApplyDrawer(true);
+		}
 	}
 
 	private void LogChange(string text)
@@ -584,7 +824,6 @@ public class MainWindow : Window
 		{
 			SavedGame game = await System.Threading.Tasks.Task.Run(() =>
 			{
-				System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal;
 				SavedGame created = SavedGameFactory.Create(new FileAdapter(path));
 				created.Prepare();
 				return created;
@@ -603,6 +842,9 @@ public class MainWindow : Window
 	{
 		ShowLoading();
 		Stopwatch watch = Stopwatch.StartNew();
+		_path = path;
+		_dirty = false;
+		UpdateSaveUi();
 		try
 		{
 			SavedGame game = await System.Threading.Tasks.Task.Run(() =>
@@ -613,6 +855,7 @@ public class MainWindow : Window
 			});
 			watch.Stop();
 			_game = game;
+			_currentKey = null;
 			BuildTabs();
 			ApplyLoaded(game, watch.ElapsedMilliseconds);
 		}
@@ -626,6 +869,7 @@ public class MainWindow : Window
 	{
 		Title = System.IO.Path.GetFileName(_path) + " · 存档编辑器";
 		_fileName.Text = System.IO.Path.GetFileName(_path);
+		_fileName.ToolTip = _path;
 		_badgeHost.Child = Ui.Badge(Display.FormatKind(System.IO.Path.GetExtension(_path)), Theme.Accent, Theme.AccentSoft);
 		bool canVariables = game.CanEditVariables;
 		foreach (NavEntry entry in _entries)
@@ -634,6 +878,7 @@ public class MainWindow : Window
 			entry.Tab.IsEnabled = enabled;
 			entry.Tab.ToolTip = enabled ? null : "这个存档读不到游戏数据库里的变量名";
 		}
+		_statusLeft.Foreground = Theme.Muted;
 		_statusLeft.Text = Display.FormatKind(System.IO.Path.GetExtension(_path)) + " 存档 · 读取 " + elapsedMs + " ms";
 		App.Mark("data ready");
 		Select("party");
@@ -646,7 +891,8 @@ public class MainWindow : Window
 		{
 			entry.Tab.IsEnabled = false;
 		}
-		_meta.Text = string.Empty;
+		_pageMeta.Text = string.Empty;
+		_statusLeft.Foreground = Theme.Muted;
 		_statusLeft.Text = "正在读取 " + System.IO.Path.GetFileName(_path);
 
 		StackPanel stack = new StackPanel
@@ -687,7 +933,7 @@ public class MainWindow : Window
 			RepeatBehavior = RepeatBehavior.Forever
 		};
 		offset.BeginAnimation(TranslateTransform.XProperty, slide);
-		_inspector.Visibility = Visibility.Collapsed;
+		SetDrawerOpen(false);
 		_host.Content = stack;
 	}
 
@@ -729,23 +975,110 @@ public class MainWindow : Window
 			Foreground = Theme.Danger,
 			TextWrapping = TextWrapping.Wrap,
 			TextAlignment = TextAlignment.Center,
-			Margin = new Thickness(0.0, 8.0, 0.0, 18.0)
+			Margin = new Thickness(0.0, 8.0, 0.0, 6.0)
 		});
-		Button retry = new Button { Content = "重新读取", Style = Theme.QuietButton, HorizontalAlignment = HorizontalAlignment.Center };
+		stack.Children.Add(new TextBlock
+		{
+			Text = "存档文件本身没有被改动，可以换个文件再试。",
+			FontFamily = Theme.UiFont,
+			FontSize = 11.5,
+			Foreground = Theme.Muted,
+			TextAlignment = TextAlignment.Center,
+			Margin = new Thickness(0.0, 0.0, 0.0, 18.0)
+		});
+		StackPanel buttons = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			HorizontalAlignment = HorizontalAlignment.Center
+		};
+		Button retry = new Button { Content = "重新读取", Style = Theme.QuietButton, Height = 32.0 };
 		retry.Click += delegate
 		{
 			BeginLoad();
 		};
-		stack.Children.Add(retry);
+		buttons.Children.Add(retry);
+		Button choose = new Button
+		{
+			Content = "选择其他存档",
+			Style = Theme.PrimaryButton,
+			Height = 32.0,
+			Margin = new Thickness(8.0, 0.0, 0.0, 0.0)
+		};
+		choose.Click += delegate
+		{
+			OpenOther();
+		};
+		buttons.Children.Add(choose);
+		stack.Children.Add(buttons);
 		_host.Content = stack;
-		_inspector.Visibility = Visibility.Collapsed;
-		_meta.Text = string.Empty;
+		SetDrawerOpen(false);
+		_pageMeta.Text = string.Empty;
 		_statusLeft.Text = "读取失败";
 		_statusLeft.Foreground = Theme.Danger;
 	}
 
+	// ------------------------------------------------------------------
+	// saving
+	// ------------------------------------------------------------------
+	private void MarkDirty()
+	{
+		if (!_dirty)
+		{
+			_dirty = true;
+		}
+		UpdateSaveUi();
+	}
+
+	private void UpdateSaveUi()
+	{
+		if (_saveButton == null)
+		{
+			return;
+		}
+		_dirtyDot.Visibility = _dirty ? Visibility.Visible : Visibility.Collapsed;
+		_saveButton.Content = _dirty ? "保存" : "已保存";
+		_saveButton.Style = _dirty ? Theme.PrimaryButton : Theme.QuietButton;
+		_saveButton.IsEnabled = _dirty;
+	}
+
+	/// <summary>Writes every pending change back to the save file.</summary>
+	private bool SaveChanges()
+	{
+		if (_game == null)
+		{
+			ShowMessage("存档还没读进来");
+			return false;
+		}
+		// A cell that is still being typed into has not reached the model yet.
+		(_host.Content as ValuePage)?.CommitPendingEdits();
+		Mouse.OverrideCursor = Cursors.Wait;
+		try
+		{
+			Stopwatch watch = Stopwatch.StartNew();
+			_game.Save();
+			watch.Stop();
+			_dirty = false;
+			UpdateSaveUi();
+			ShowMessage("已保存 · " + watch.ElapsedMilliseconds + " ms");
+			return true;
+		}
+		catch (Exception exception)
+		{
+			MessageBox.Show(this, "保存失败：" + exception.Message, "存档编辑器", MessageBoxButton.OK, MessageBoxImage.Warning);
+			return false;
+		}
+		finally
+		{
+			Mouse.OverrideCursor = null;
+		}
+	}
+
 	private void OpenOther()
 	{
+		if (_dirty && !ConfirmDiscard())
+		{
+			return;
+		}
 		OpenFileDialog dialog = new OpenFileDialog
 		{
 			Filter = "RPG Maker 存档|*.rpgsave;*.rmmzsave;*.rvdata;*.rvdata2;*.rxdata"
@@ -754,6 +1087,24 @@ public class MainWindow : Window
 		{
 			Reload(dialog.FileName);
 		}
+	}
+
+	private bool ConfirmDiscard()
+	{
+		MessageBoxResult result = MessageBox.Show(this,
+			"还有改动没有写回存档。\n\n「是」：先保存，再打开新存档\n「否」：丢掉改动，直接打开\n「取消」：留在这里",
+			"存档编辑器", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+		if (result == MessageBoxResult.Cancel)
+		{
+			return false;
+		}
+		if (result == MessageBoxResult.Yes)
+		{
+			return SaveChanges();
+		}
+		_dirty = false;
+		UpdateSaveUi();
+		return true;
 	}
 
 	private void ShowAbout()
@@ -766,7 +1117,7 @@ public class MainWindow : Window
 				Visibility = Visibility.Collapsed
 			};
 			Grid.SetRow(_overlay, 0);
-			Grid.SetRowSpan(_overlay, 4);
+			Grid.SetRowSpan(_overlay, 3);
 			_shell.Children.Add(_overlay);
 			_overlay.MouseLeftButtonDown += delegate
 			{
@@ -775,7 +1126,7 @@ public class MainWindow : Window
 
 			Border card = new Border
 			{
-				Width = 420.0,
+				Width = 440.0,
 				Background = Theme.Surface,
 				BorderBrush = Theme.Line,
 				BorderThickness = new Thickness(1.0),
@@ -807,16 +1158,24 @@ public class MainWindow : Window
 				mood.Margin = new Thickness(0.0, 0.0, 0.0, 10.0);
 				stack.Children.Add(mood);
 			}
-			stack.Children.Add(Theme.Text("存档编辑器 0.8", 16.0, Theme.Ink, FontWeights.SemiBold));
+			stack.Children.Add(Theme.Text("存档编辑器 " + AppVersion, 16.0, Theme.Ink, FontWeights.SemiBold));
 			TextBlock notes = Theme.Text("RPG Maker MV / MZ / VX / VX Ace / XP 存档", 11.5, Theme.Muted);
 			notes.Margin = new Thickness(0.0, 4.0, 0.0, 14.0);
 			stack.Children.Add(notes);
 
+			AddKey(stack, "Ctrl + S", "保存回存档（关窗口同样会保存）");
+			AddKey(stack, "Ctrl + Z", "撤销上一步改动");
 			AddKey(stack, "Ctrl / Shift 单击", "加选、连选");
 			AddKey(stack, "Ctrl + Enter", "把当前行的值填到所有选中行");
 			AddKey(stack, "Ctrl + A", "全选当前筛选结果");
 			AddKey(stack, "Ctrl + F", "跳到筛选框");
+			AddKey(stack, "Ctrl + B", "显示 / 隐藏批量面板");
 			AddKey(stack, "Esc", "清除选择 / 关闭弹层");
+
+			TextBlock caution = Theme.Text("改动先留在内存里，点保存或关窗口时才写回文件。动重要存档前，建议先把文件复制一份。", 11.0, Theme.Ink2);
+			caution.TextWrapping = TextWrapping.Wrap;
+			caution.Margin = new Thickness(0.0, 14.0, 0.0, 0.0);
+			stack.Children.Add(caution);
 
 			Button close = new Button
 			{
@@ -859,85 +1218,74 @@ public class MainWindow : Window
 
 	protected override void OnClosing(CancelEventArgs e)
 	{
-		if (_game != null && _saveOnClose)
+		if (_game != null && _saveOnClose && _dirty)
 		{
-			Mouse.OverrideCursor = Cursors.Wait;
-			try
-			{
-				_game.Save();
-			}
-			catch (Exception exception)
+			if (!SaveChanges())
 			{
 				e.Cancel = true;
-				MessageBox.Show(this, "保存失败：" + exception.Message, "存档编辑器", MessageBoxButton.OK, MessageBoxImage.Warning);
-			}
-			finally
-			{
-				Mouse.OverrideCursor = null;
 			}
 		}
 		base.OnClosing(e);
 	}
 }
 
-/// <summary>A bottom sheet destination. Text only: no invented icon set.</summary>
+/// <summary>A header destination: a quiet pill that fills in when it is the current page.</summary>
 internal sealed class NavTab : Button
 {
 	private readonly TextBlock _label;
 
-	private readonly Border _underline;
+	private readonly Border _pill;
 
 	private bool _active;
 
 	public NavTab(string label)
 	{
-		Height = 44.0;
+		Height = 34.0;
 		Background = Brushes.Transparent;
 		BorderThickness = new Thickness(0.0);
-		Padding = new Thickness(0.0);
-		Margin = new Thickness(0.0, 0.0, 26.0, 0.0);
+		Margin = new Thickness(0.0, 0.0, 6.0, 0.0);
 		Cursor = Cursors.Hand;
-		VerticalAlignment = VerticalAlignment.Stretch;
-		VerticalContentAlignment = VerticalAlignment.Center;
-		HorizontalContentAlignment = HorizontalAlignment.Left;
-		SnapsToDevicePixels = true;
-		System.Windows.Automation.AutomationProperties.SetName(this, label);
-		System.Windows.Automation.AutomationProperties.SetAutomationId(this, "Tab_" + label);
-
-		_label = Theme.Text(label, 13.5, Theme.Ink2);
-		_underline = new Border
-		{
-			Height = 2.0,
-			VerticalAlignment = VerticalAlignment.Bottom,
-			Background = Brushes.Transparent,
-			CornerRadius = new CornerRadius(1.0)
-		};
-		Grid inner = new Grid();
-		inner.Children.Add(_label);
-		inner.Children.Add(_underline);
-		Content = inner;
-
+		VerticalAlignment = VerticalAlignment.Center;
 		Template = Ui.Template(@"
 <ControlTemplate TargetType='Button'>
   <Border Background='Transparent' SnapsToDevicePixels='True'>
-    <ContentPresenter VerticalAlignment='Stretch' HorizontalAlignment='Stretch' Margin='0,8,0,0' />
+    <ContentPresenter Margin='0' />
   </Border>
 </ControlTemplate>");
+
+		_label = Theme.Text(label, 13.5, Theme.Ink2);
+		_label.HorizontalAlignment = HorizontalAlignment.Center;
+		_label.VerticalAlignment = VerticalAlignment.Center;
+
+		_pill = new Border
+		{
+			Background = Brushes.Transparent,
+			BorderBrush = Brushes.Transparent,
+			BorderThickness = new Thickness(1.0),
+			CornerRadius = new CornerRadius(17.0),
+			SnapsToDevicePixels = true
+		};
+
+		Grid inner = new Grid { MinWidth = 62.0 };
+		inner.Children.Add(_pill);
+		inner.Children.Add(_label);
+		Content = inner;
+
+		System.Windows.Automation.AutomationProperties.SetName(this, label);
+		System.Windows.Automation.AutomationProperties.SetAutomationId(this, "Tab_" + label);
 
 		MouseEnter += delegate
 		{
 			if (!_active && IsEnabled)
 			{
-				_label.Foreground = Theme.Ink;
-				_underline.Background = Theme.Line;
+				_pill.Background = Theme.RowHover;
 			}
 		};
 		MouseLeave += delegate
 		{
 			if (!_active)
 			{
-				_label.Foreground = Theme.Ink2;
-				_underline.Background = Brushes.Transparent;
+				_pill.Background = Brushes.Transparent;
 			}
 		};
 	}
@@ -949,22 +1297,8 @@ internal sealed class NavTab : Button
 			_active = value;
 			_label.Foreground = value ? Theme.Ink : Theme.Ink2;
 			_label.FontWeight = value ? FontWeights.SemiBold : FontWeights.Normal;
-			_underline.Background = value ? Theme.Accent : Brushes.Transparent;
+			_pill.Background = value ? Theme.AccentSoft : Brushes.Transparent;
+			_pill.BorderBrush = value ? Theme.AccentLine : Brushes.Transparent;
 		}
 	}
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

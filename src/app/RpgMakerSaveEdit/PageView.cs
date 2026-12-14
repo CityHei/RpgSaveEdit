@@ -26,6 +26,9 @@ internal abstract class PageView : Grid
 
 	public event Action MetaChanged;
 
+	/// <summary>Raised after the user changed stored values, so the window can mark the save dirty.</summary>
+	public event Action Changed;
+
 	public abstract string PageTitle { get; }
 
 	public abstract string PageMeta { get; }
@@ -35,6 +38,20 @@ internal abstract class PageView : Grid
 	public bool IsBuilt { get; protected set; }
 
 	public abstract void Build(SavedGame game);
+
+	/// <summary>Whether this page has a reversible edit waiting.</summary>
+	public virtual bool CanUndo
+	{
+		get
+		{
+			return false;
+		}
+	}
+
+	/// <summary>Reverts the most recent reversible edit. One step back per call.</summary>
+	public virtual void Undo()
+	{
+	}
 
 	public virtual void Activate()
 	{
@@ -48,6 +65,13 @@ internal abstract class PageView : Grid
 	protected void RaiseMeta()
 	{
 		MetaChanged?.Invoke();
+	}
+
+	/// <summary>Call for real edits only: refreshes the counter and flags the save as dirty.</summary>
+	protected void RaiseEdited()
+	{
+		MetaChanged?.Invoke();
+		Changed?.Invoke();
 	}
 
 	protected static string Sum(IEnumerable<IGameValue<int>> values)

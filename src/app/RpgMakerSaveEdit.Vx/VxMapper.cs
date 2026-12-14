@@ -32,7 +32,11 @@ public class VxMapper
 		RbObject rbObject = FindAll("Game_Switches", graph).FirstOrDefault();
 		if (rbObject == null || !rbObject.TryGetMember<RbArray>("@data", out var value))
 		{
-			throw new InvalidOperationException("Can't find switches in save file!");
+			// A save whose game never touched a switch carries no Game_Switches object at all.
+			// The switches page already has an empty state for this case; throwing here used to
+			// take the whole editor down the moment the tab was clicked. Item1 stays null and the
+			// caller must not register it as a patch target.
+			return Tuple.Create<RbArray, IReadOnlyList<IGameValue<bool>>>(null, new List<IGameValue<bool>>());
 		}
 		object[] switches = value.Value;
 		IReadOnlyList<IGameValue<bool>> item = RpgSwitches.Create(ref switches, 0, switchNames);

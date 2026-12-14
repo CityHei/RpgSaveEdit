@@ -31,8 +31,10 @@ public class MzSavedGame : JsonSavedGame
 
 	public override void Save()
 	{
-		using Stream file = base.File.OpenReadWrite();
-		Write(file, base.Graph.Root);
+		// Built in memory first: nothing touches the save until the whole payload is valid.
+		using MemoryStream buffer = new MemoryStream();
+		Write(buffer, base.Graph.Root);
+		WriteContents(buffer.ToArray());
 	}
 
 	private static object ReadSaveFile(Stream stream)

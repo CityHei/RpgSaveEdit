@@ -50,4 +50,10 @@ public class ArchiveFile : IFile
 	{
 		throw new NotImplementedException();
 	}
+
+	public string ReplaceContents(byte[] data, bool takeBackup)
+	{
+		// Archive entries are game data read out of the archive; saves always go to a real file.
+		throw new NotSupportedException();
+	}
 }

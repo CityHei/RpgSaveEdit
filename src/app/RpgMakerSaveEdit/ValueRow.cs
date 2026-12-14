@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
 using System.Text.RegularExpressions;
 using RpgMakerSaveEdit.Editing;
 
@@ -105,6 +106,45 @@ internal static class Display
 		default:
 			return name;
 		}
+	}
+
+	/// <summary>
+	/// The exceptions a player can actually hit, said as a sentence plus the next step. The raw text
+	/// stays in the log; the window used to print things like "Unable to decode data." at someone who
+	/// has no idea what that means or what to do about it.
+	/// </summary>
+	public static string ErrorText(Exception exception)
+	{
+		string raw = exception?.Message ?? string.Empty;
+		if (exception is FileNotFoundException || exception is DirectoryNotFoundException)
+		{
+			return "找不到这个存档，或者它旁边的游戏数据目录（Data / www）。存档和游戏数据要放在一起才能改名。";
+		}
+		if (exception is UnauthorizedAccessException)
+		{
+			return "这个文件不让写。看看它是不是被设成了只读，或者先关掉游戏。";
+		}
+		if (raw.Contains("zlib") || raw.Contains("does not appear to contain"))
+		{
+			return "这个文件不是 MZ 的压缩存档，可能已经损坏，或者被别的工具改过。";
+		}
+		if (raw.Contains("JSON") || raw.Contains("decode") || raw.Contains("Unexpected end"))
+		{
+			return "读不出这个存档的内容：文件可能不完整，或者它不是 RPG Maker 的存档。";
+		}
+		if (raw.Contains("Compression generated invalid data"))
+		{
+			return "保存时自检没过，存档文件没有被改动，可以再存一次。";
+		}
+		if (raw.Contains("overlap") || exception is InvalidOperationException)
+		{
+			return "存档里要改写的位置对不上，这次没有写盘。你的文件没有被改动。";
+		}
+		if (exception is IOException)
+		{
+			return "这个文件正被别的程序占用（游戏本体、网盘同步、杀毒软件）。先关掉它们再存一次。";
+		}
+		return "出错了：" + raw;
 	}
 
 	/// <summary>Turns the raw editor labels into words a player recognises.</summary>

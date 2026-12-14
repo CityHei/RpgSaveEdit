@@ -22,7 +22,8 @@ internal interface IBatchPage
 /// <summary>Base class for the four content pages.</summary>
 internal abstract class PageView : Grid
 {
-	public event Action<string> Message;
+	/// <summary>Status line text, plus whether it describes a change that belongs in 「本次改动」.</summary>
+	public event Action<string, bool> Message;
 
 	public event Action MetaChanged;
 
@@ -57,9 +58,10 @@ internal abstract class PageView : Grid
 	{
 	}
 
-	protected void Report(string text)
+	/// <param name="logged">pass true only when the sentence describes values that actually changed.</param>
+	protected void Report(string text, bool logged = false)
 	{
-		Message?.Invoke(text);
+		Message?.Invoke(text, logged);
 	}
 
 	protected void RaiseMeta()

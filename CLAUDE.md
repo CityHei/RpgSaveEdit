@@ -86,10 +86,14 @@ powershell -NoProfile -File .\tools\launch.ps1 -Exe .\dist\bin\console\RpgMakerS
 - `App.Main` → `App.OnStartup`（`App.cs:34`）：`args[0]` 是存档就直接开，否则弹文件选择框；异常走 `ErrorLog`。
 - `SavedGameFactory.Create(IFile)`（`SavedGameFactory.cs:8`）**只按扩展名**分发：
   `.rmmzsave` / `.rpgsave` / `.rvdata` / `.rvdata2` / `.rxdata`。
-- `IFile` / `IDirectory` + `FileSystem/FileAdapter.cs` 是一层薄壳，为了能用内存实现跑 `tools/dec` 里的自检程序
-  （`tools/dec/Verify.cs`、`RoundTrip.cs`、`Bench.cs`、`ThemeCheck.cs` 等，它们和主程序共用同一套源码，
-  由 `tools/build-dec.ps1 -OutName <exe> -Source <cs...>` 单独编成小工具；该脚本第 2 行的 `$t` 写死成原作者的
-  `E:\VibeCoding\rpgse\tools`，用之前要改成 `tools/`）。
+- `IFile` / `IDirectory`（`src/app/RpgMakerSaveEdit/`）+ `src/app/RpgMakerSaveEdit.FileSystem/FileAdapter.cs`
+  是一层薄壳，实现只有 `FileAdapter`（真实磁盘）和 `Vx/ArchiveFile.cs`（从游戏数据包里读，写入一律 `NotSupportedException`）；
+  **写盘只有一条路**：`SavedGame.WriteContents(byte[])` → `IFile.ReplaceContents()`，先写同名 `.new` 再 `File.Replace`
+  原子换入，并在**每个实例第一次写之前**把旧内容存成 `同名.bak`（游戏扫不到这个后缀）。别绕开它去 `OpenReadWrite()`
+  直接截断写：那正是断电/占用时把存档写成半截的入口。加 `IFile` 成员时要同时补 `ArchiveFile`。
+- `tools/dec/` 下的小自检程序（`Verify.cs`、`RoundTrip.cs`、`Bench.cs`、`ThemeCheck.cs`、`UiCheck.cs`）跟主程序共用同一套源码，
+  由 `tools/build-dec.ps1 -OutName <exe> -Source <cs...>` 单独编成；该脚本第 2 行的 `$t` 写死成原作者的
+  `E:\VibeCoding\rpgse\tools`，用之前要改成 `tools/`。界面层那套断言不用碰它，走 `tools\ui-check.ps1`。
 
 界面层的几个关键约定：
 

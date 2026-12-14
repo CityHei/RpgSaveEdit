@@ -90,6 +90,10 @@ internal sealed class SwitchPage : PageView
 
 	private ListCollectionView _view;
 
+	private Button _bulkOn;
+
+	private Button _bulkOff;
+
 	private FilterField _filter;
 
 	private TextBlock _metaText;
@@ -156,6 +160,7 @@ internal sealed class SwitchPage : PageView
 		UIElement body = BuildList();
 		Grid.SetRow(body, 1);
 		Children.Add(body);
+		UpdateBulkLabels();
 		IsBuilt = true;
 	}
 
@@ -234,7 +239,7 @@ internal sealed class SwitchPage : PageView
 			Content = "全部开启",
 			Style = Theme.SoftButton,
 			Height = 32.0,
-			ToolTip = "把筛选结果里的开关全部打开"
+			ToolTip = "把所有开关打开"
 		};
 		on.Click += delegate
 		{
@@ -247,7 +252,7 @@ internal sealed class SwitchPage : PageView
 			Style = Theme.QuietButton,
 			Height = 32.0,
 			Margin = new Thickness(8.0, 0.0, 0.0, 0.0),
-			ToolTip = "把筛选结果里的开关全部关闭"
+			ToolTip = "把所有开关关闭"
 		};
 		off.Click += delegate
 		{
@@ -258,6 +263,8 @@ internal sealed class SwitchPage : PageView
 		bar.Children.Add(right);
 		AutomationProperties.SetAutomationId(on, "SwitchesOn");
 		AutomationProperties.SetAutomationId(off, "SwitchesOff");
+		_bulkOn = on;
+		_bulkOff = off;
 		return bar;
 	}
 
@@ -339,6 +346,31 @@ internal sealed class SwitchPage : PageView
 			return;
 		}
 		_view.Refresh();
+		UpdateBulkLabels();
+		RaiseMeta();
+	}
+
+	/// <summary>
+	/// SetAll only ever walks the filtered rows, so the buttons have to name that scope instead of
+	/// promising "全部" while a filter is on, and go quiet when nothing is left on screen.
+	/// </summary>
+	private void UpdateBulkLabels()
+	{
+		if (_bulkOn == null || _bulkOff == null || _view == null)
+		{
+			return;
+		}
+		// ItemCount is not public on this runtime, and enumerating the view yields the
+		// filtered rows (grouping lives in Groups), which is exactly the scope SetAll uses.
+		int shown = _view.Cast<SwitchRow>().Count();
+		bool filtered = _filter != null && _filter.Text.Length > 0;
+		string scope = shown.ToString("N0");
+		_bulkOn.Content = filtered ? "开启这 " + scope + " 项" : "全部开启";
+		_bulkOff.Content = filtered ? "关闭这 " + scope + " 项" : "全部关闭";
+		_bulkOn.ToolTip = filtered ? "把筛选出来的 " + scope + " 个开关全部打开" : "把所有开关打开";
+		_bulkOff.ToolTip = filtered ? "把筛选出来的 " + scope + " 个开关全部关闭" : "把所有开关关闭";
+		_bulkOn.IsEnabled = shown > 0;
+		_bulkOff.IsEnabled = shown > 0;
 	}
 
 	// ------------------------------------------------------------------
@@ -399,7 +431,7 @@ internal sealed class SwitchPage : PageView
 		}
 		CountOn();
 		RaiseEdited();
-		Report("已撤销 " + restored.ToString("N0") + " 个开关");
+		Report("已撤销 " + restored.ToString("N0") + " 个开关", true);
 	}
 
 	private void SetAll(bool value)
@@ -429,7 +461,7 @@ internal sealed class SwitchPage : PageView
 		}
 		CountOn();
 		RaiseEdited();
-		Report((value ? "已开启 " : "已关闭 ") + changed.ToString("N0") + " 个开关");
+		Report((value ? "已开启 " : "已关闭 ") + changed.ToString("N0") + " 个开关", true);
 	}
 
 	public override void Activate()

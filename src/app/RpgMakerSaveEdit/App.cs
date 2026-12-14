@@ -83,7 +83,7 @@ public class App : Application
 	private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs args)
 	{
 		Log.LogException(args.Exception);
-		string text = "这一步没做成，窗口里的其他改动还在。\n\n" + args.Exception.Message;
+		string text = "这一步没做成，窗口里的其他改动还在。\n\n" + Display.ErrorText(args.Exception);
 		Window owner = base.MainWindow;
 		if (owner != null && owner.IsLoaded)
 		{

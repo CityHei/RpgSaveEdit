@@ -98,13 +98,38 @@ internal sealed class ValuePage : PageView, IBatchPage
 			{
 				return string.Empty;
 			}
-			string meta = _rows.Count.ToString("N0") + " 项";
+			List<ValueRow> shown = VisibleRows();
+			// Counting the whole table while a filter is on made the status bar describe a
+			// different screen than the one the user is looking at.
+			string meta = shown.Count.ToString("N0") + " 项";
+			if (shown.Count != _rows.Count)
+			{
+				meta += " / 共 " + _rows.Count.ToString("N0");
+			}
 			if (_withSum)
 			{
-				meta += " · 合计 " + Sum(_rows.Select(r => (IGameValue<int>)r.Source));
+				meta += " · 合计 " + Sum(shown.Select(r => (IGameValue<int>)r.Source));
 			}
 			return meta;
 		}
+	}
+
+	/// <summary>The rows the grid is actually showing, i.e. after the filter.</summary>
+	private List<ValueRow> VisibleRows()
+	{
+		if (_view == null)
+		{
+			return _rows;
+		}
+		List<ValueRow> list = new List<ValueRow>();
+		foreach (object item in _view)
+		{
+			if (item is ValueRow row)
+			{
+				list.Add(row);
+			}
+		}
+		return list;
 	}
 
 	public override bool CanUndo => _undo.Count > 0;
@@ -504,6 +529,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 		}
 		_view.Refresh();
 		_emptyOverlay.Visibility = _view.IsEmpty && _filter.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+		RaiseMeta();
 		UpdateSelectionState();
 	}
 
@@ -578,7 +604,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 			_undoing = false;
 		}
 		RaiseEdited();
-		Report("已撤销 " + restored.ToString("N0") + " 项");
+		Report("已撤销 " + restored.ToString("N0") + " 项", true);
 	}
 
 	// ------------------------------------------------------------------
@@ -615,11 +641,11 @@ internal sealed class ValuePage : PageView, IBatchPage
 		(int changed, int skipped) = WriteRows(selected, value);
 		if (changed == 0)
 		{
-			Report("这些行改不了");
+			Report("这 " + selected.Count.ToString("N0") + " 行在数据库里没有对应条目，改不了");
 			return;
 		}
 		RaiseEdited();
-		Report("已把 " + changed.ToString("N0") + " 项设为 " + value.ToString("N0") + Refused(skipped));
+		Report("已把 " + changed.ToString("N0") + " 项设为 " + value.ToString("N0") + Refused(skipped), true);
 	}
 
 	/// <summary>Writes one value to many rows inside a single undo group. A row whose database
@@ -648,7 +674,7 @@ internal sealed class ValuePage : PageView, IBatchPage
 
 	private static string Refused(int skipped)
 	{
-		return skipped > 0 ? "，" + skipped.ToString("N0") + " 项改不了" : "";
+		return skipped > 0 ? "，另有 " + skipped.ToString("N0") + " 行在数据库里缺定义，没改" : "";
 	}
 
 	private void FillFromCurrent()
@@ -667,11 +693,11 @@ internal sealed class ValuePage : PageView, IBatchPage
 		(int changed, int skipped) = WriteRows(targets, value);
 		if (changed == 0)
 		{
-			Report("这些行改不了");
+			Report("选中的行在数据库里没有对应条目，填不进去");
 			return;
 		}
 		RaiseEdited();
-		Report("已用 " + value.ToString("N0") + " 填充 " + changed.ToString("N0") + " 项" + Refused(skipped));
+		Report("已用 " + value.ToString("N0") + " 填充 " + changed.ToString("N0") + " 项" + Refused(skipped), true);
 	}
 
 	private List<ValueRow> SelectedRows()

@@ -292,9 +292,15 @@ public class MainWindow : Window
 		});
 		MenuItem discard = Menu("不保存并退出", "", delegate
 		{
+			if (!ConfirmLoseWork())
+			{
+				return;
+			}
 			_saveOnClose = false;
 			Close();
 		});
+		// The only destructive exit in the app: it must not look like every other row.
+		discard.Foreground = Theme.Danger;
 		context.Items.Add(undo);
 		context.Items.Add(open);
 		context.Items.Add(about);
@@ -717,15 +723,18 @@ public class MainWindow : Window
 	/// </summary>
 	private void SetDrawerOpen(bool open, bool animate = true)
 	{
+		// Styled before the early return, and from what is actually on screen rather than what was
+		// asked for: on a page with no batch support the drawer never opens, so the button used to
+		// keep its lit look forever while nothing was lit.
+		if (_drawerToggle != null)
+		{
+			_drawerToggle.Style = open ? Theme.SoftButton : Theme.QuietButton;
+		}
 		if (_drawerOpen == open || _inspector == null)
 		{
 			return;
 		}
 		_drawerOpen = open;
-		if (_drawerToggle != null)
-		{
-			_drawerToggle.Style = _drawerWanted ? Theme.SoftButton : Theme.QuietButton;
-		}
 		if (!animate)
 		{
 			_inspector.BeginAnimation(WidthProperty, null);
@@ -881,6 +890,9 @@ public class MainWindow : Window
 		_statusLeft.Foreground = Theme.Muted;
 		_statusLeft.Text = Display.FormatKind(System.IO.Path.GetExtension(_path)) + " 存档 · 读取 " + elapsedMs + " ms";
 		App.Mark("data ready");
+		// Without this the header button reads "保存" (disabled) at launch but "已保存" after the
+		// first save, i.e. the same clean state wearing two faces.
+		UpdateSaveUi();
 		Select("party");
 		App.Mark("first page shown");
 	}
@@ -969,7 +981,7 @@ public class MainWindow : Window
 		});
 		stack.Children.Add(new TextBlock
 		{
-			Text = exception.Message,
+			Text = Display.ErrorText(exception),
 			FontFamily = Theme.UiFont,
 			FontSize = 12.0,
 			Foreground = Theme.Danger,
@@ -1055,16 +1067,20 @@ public class MainWindow : Window
 		try
 		{
 			Stopwatch watch = Stopwatch.StartNew();
+			bool backupAlready = _game.LastBackupPath != null;
 			_game.Save();
 			watch.Stop();
 			_dirty = false;
 			UpdateSaveUi();
-			ShowMessage("已保存 · " + watch.ElapsedMilliseconds + " ms");
+			// Say it once: this is the moment the user learns the safety net exists.
+			string note = !backupAlready && _game.LastBackupPath != null ? " · 已留 .bak" : string.Empty;
+			ShowMessage("已保存 · " + watch.ElapsedMilliseconds + " ms" + note, true);
 			return true;
 		}
 		catch (Exception exception)
 		{
-			MessageBox.Show(this, "保存失败：" + exception.Message, "存档编辑器", MessageBoxButton.OK, MessageBoxImage.Warning);
+			Log.LogException(exception);
+			MessageBox.Show(this, "保存失败。\n\n" + Display.ErrorText(exception), "存档编辑器", MessageBoxButton.OK, MessageBoxImage.Warning);
 			return false;
 		}
 		finally
@@ -1087,6 +1103,21 @@ public class MainWindow : Window
 		{
 			Reload(dialog.FileName);
 		}
+	}
+
+	/// <summary>
+	/// The only guard between a session of edits and throwing them away, used by the exit path that
+	/// deliberately does not save. Returns true when it is fine to continue.
+	/// </summary>
+	private bool ConfirmLoseWork()
+	{
+		if (!_dirty)
+		{
+			return true;
+		}
+		return MessageBox.Show(this,
+			"还有改动没有写进存档，退出就找不回来了。\n\n（如果之前存过盘，存档旁边会有一份同名的 .bak，能救回上一次写盘前的样子。）",
+			"丢掉改动", MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
 	}
 
 	private bool ConfirmDiscard()
@@ -1164,6 +1195,7 @@ public class MainWindow : Window
 			stack.Children.Add(notes);
 
 			AddKey(stack, "Ctrl + S", "保存回存档（关窗口同样会保存）");
+			AddKey(stack, "Ctrl + O", "打开别的存档");
 			AddKey(stack, "Ctrl + Z", "撤销上一步改动");
 			AddKey(stack, "Ctrl / Shift 单击", "加选、连选");
 			AddKey(stack, "Ctrl + Enter", "把当前行的值填到所有选中行");
@@ -1172,7 +1204,7 @@ public class MainWindow : Window
 			AddKey(stack, "Ctrl + B", "显示 / 隐藏批量面板");
 			AddKey(stack, "Esc", "清除选择 / 关闭弹层");
 
-			TextBlock caution = Theme.Text("改动先留在内存里，点保存或关窗口时才写回文件。动重要存档前，建议先把文件复制一份。", 11.0, Theme.Ink2);
+			TextBlock caution = Theme.Text("改动先留在内存里，点「保存」或关窗口时才写回文件。每个存档第一次被写入前，会在旁边留一份同名的 .bak（游戏读不到它），出问题可以拿它还原上一版。", 11.0, Theme.Ink2);
 			caution.TextWrapping = TextWrapping.Wrap;
 			caution.Margin = new Thickness(0.0, 14.0, 0.0, 0.0);
 			stack.Children.Add(caution);
@@ -1206,9 +1238,16 @@ public class MainWindow : Window
 		stack.Children.Add(row);
 	}
 
-	private void ShowMessage(string text)
+	/// <summary>
+	/// Puts a line in the status bar. Only real mutations reach 「本次改动」: routing every toast in
+	/// there ("先填一个数字", "已保存 · 8 ms") turned a change log into a message history nobody trusts.
+	/// </summary>
+	private void ShowMessage(string text, bool logged = false)
 	{
-		LogChange(text);
+		if (logged)
+		{
+			LogChange(text);
+		}
 		_statusMessage.Text = text;
 		_statusMessage.Visibility = Visibility.Visible;
 		_statusHint.Visibility = Visibility.Collapsed;
@@ -1284,6 +1323,17 @@ internal sealed class NavTab : Button
 		MouseLeave += delegate
 		{
 			if (!_active)
+			{
+				_pill.Background = Brushes.Transparent;
+			}
+		};
+		// A tab that cannot be opened has to look like it: disabled tabs used to keep the same ink
+		// and the same hand cursor as the working ones, inviting clicks that did nothing.
+		IsEnabledChanged += delegate
+		{
+			_label.Opacity = IsEnabled ? 1.0 : 0.45;
+			Cursor = IsEnabled ? Cursors.Hand : Cursors.Arrow;
+			if (!IsEnabled && !_active)
 			{
 				_pill.Background = Brushes.Transparent;
 			}

@@ -62,10 +62,7 @@ public abstract class RbSavedGame : SavedGame
 	{
 		OriginalBytes.Position = 0L;
 		byte[] array = RbWriter.Patch(OriginalBytes, Proxies.ToArray());
-		using Stream stream = base.File.OpenReadWrite();
-		stream.Position = 0L;
-		stream.SetLength(0L);
-		stream.Write(array, 0, array.Length);
+		WriteContents(array);
 	}
 
 	/// <summary>

@@ -9,8 +9,8 @@ using System.Runtime.Versioning;
 [assembly: AssemblyProduct("RpgMakerSaveEdit")]
 [assembly: ComVisible(false)]
 [assembly: Guid("62509571-0980-4D40-A503-94D80595BD0A")]
-[assembly: AssemblyFileVersion("0.9.3.0")]
-[assembly: AssemblyVersion("0.9.3.0")]
+[assembly: AssemblyFileVersion("0.9.4.0")]
+[assembly: AssemblyVersion("0.9.4.0")]
 
 
 

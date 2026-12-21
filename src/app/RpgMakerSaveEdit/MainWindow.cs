@@ -31,7 +31,7 @@ public class MainWindow : Window
 		public NavTab Tab;
 	}
 
-	private const string AppVersion = "0.9.3";
+	private const string AppVersion = "0.9.4";
 
 	private const double InspectorWidth = 248.0;
 

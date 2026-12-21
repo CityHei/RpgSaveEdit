@@ -385,7 +385,11 @@ internal static class Theme
 		style.Setters.Add(new Setter(Control.FontFamilyProperty, UiFont));
 		style.Setters.Add(new Setter(Control.FontSizeProperty, 13.0));
 		style.Setters.Add(new Setter(TextBoxBase.CaretBrushProperty, Accent));
-		style.Setters.Add(new Setter(TextBoxBase.SelectionBrushProperty, AccentSoft));
+		// WPF paints the selection as an overlay on top of the glyphs, so a fully opaque brush hides the text.
+		// Accent at 0.6 leaves the digits at 6.2:1 against the tinted block while the block itself stands out
+		// from the white field (the old AccentSoft at 0.4 resolved to ~#FAFCFB, i.e. invisible).
+		style.Setters.Add(new Setter(TextBoxBase.SelectionBrushProperty, Accent));
+		style.Setters.Add(new Setter(TextBoxBase.SelectionOpacityProperty, 0.6));
 		style.Setters.Add(new Setter(Control.TemplateProperty, template));
 		style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
 		style.Seal();

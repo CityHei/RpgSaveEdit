@@ -6,6 +6,8 @@ namespace RpgMakerSaveEdit.Mv;
 
 public class MzSavedGame : JsonSavedGame
 {
+	private bool _tagged;
+
 	public MzSavedGame(IFile file, MvGraph graph, MvSystem system)
 		: base(file, graph, system)
 	{
@@ -16,8 +18,11 @@ public class MzSavedGame : JsonSavedGame
 		using (Stream stream = file.OpenReadWrite())
 		{
 			MvSystem system = new MvSystem(GetGameDirectory(file.Directory));
-			MvGraph graph = new MvGraph(ReadSaveFile(stream), system.ResolveText);
-			return new MzSavedGame(file, graph, system);
+			object root = ReadSaveFile(stream, out bool tagged);
+			MvGraph graph = new MvGraph(root, system.ResolveText);
+			MzSavedGame game = new MzSavedGame(file, graph, system);
+			game._tagged = tagged;
+			return game;
 		}
 		static IDirectory GetGameDirectory(IDirectory current)
 		{
@@ -33,11 +38,12 @@ public class MzSavedGame : JsonSavedGame
 	{
 		// Built in memory first: nothing touches the save until the whole payload is valid.
 		using MemoryStream buffer = new MemoryStream();
-		Write(buffer, base.Graph.Root);
+		object root = _tagged ? CircularJson.Encode(base.Graph.Root) : base.Graph.Root;
+		Write(buffer, root);
 		WriteContents(buffer.ToArray());
 	}
 
-	private static object ReadSaveFile(Stream stream)
+	private static object ReadSaveFile(Stream stream, out bool tagged)
 	{
 		int header = stream.ReadByte();
 		stream.Position = 0L;
@@ -45,7 +51,9 @@ public class MzSavedGame : JsonSavedGame
 		{
 			using Stream stream2 = CreateDeflateStream(input);
 			using StreamReader streamReader = new StreamReader(stream2, Encoding.Utf8);
-			return JsonUtil.DeserializeMutable(streamReader.ReadToEnd());
+			object root = JsonUtil.DeserializeMutable(streamReader.ReadToEnd());
+			tagged = CircularJson.IsTagged(root);
+			return tagged ? CircularJson.Decode(root) : root;
 		}
 		Stream CreateDeflateStream(Stream stream3)
 		{
